@@ -1,25 +1,14 @@
 
-# ===========================
-# DEINE SPEZIFISCHEN ORDNER
-# ===========================
 
-# 1. Deine Virtuelle Umgebung (venv) namens "bAI"
-# (Der Slash am Ende ist wichtig, damit nur der Ordner ignoriert wird)
 binAI/bAI/
 bAI/
 
-# 2. Daten-Ordner (Ignoriert alles darin)
 binAI/data/
 data/
 
-# 3. Alte Artefakte/Ordner aus deiner Liste
 
 
-# ===========================
-# DATEI-ENDUNGEN (MODELS & OUTPUTS)
-# ===========================
 
-# PyTorch & ML Modelle (alle gängigen Formate)
 *.pt
 *.pth
 *.ckpt
@@ -29,30 +18,22 @@ data/
 *.h5
 *.pkl
 
-# Dateien, die auf "-out" enden oder ".out" heissen
 *-out
 *.out
 
 
-# ===========================
-# STANDARD PYTHON MÜLL
-# ===========================
 
-# Bytecode / Cache
+
 __pycache__/
 *.py[cod]
 
-# Andere venv Namen (falls du es mal umbenennst)
 .venv
 venv/
 env/
 
-# Jupyter Notebook Checkpoints
 .ipynb_checkpoints/
 
-# Logs
 *.log
 
-# Systemdateien
 .DS_Store
 Thumbs.db

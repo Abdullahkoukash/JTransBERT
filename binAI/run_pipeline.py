@@ -2,7 +2,6 @@ import argparse
 import sys
 import os
 
-# Füge src zum Pfad hinzu
 sys.path.append(os.path.join(os.path.dirname(__file__), "src"))
 
 from src.train import run_training
@@ -32,14 +31,12 @@ def main():
     eval_parser.add_argument("--model", type=str, default="./output/bert_model")
     eval_parser.add_argument(
         "--use_jtrans", action="store_true"
-    )  # Wichtig für Modell-Laden
+    ) 
 
-    # 3. METRICS Command (Full Dataset Evaluation)
     metrics_parser = subparsers.add_parser(
         "metrics", help="Berechnet Precision, MRR, nDCG"
     )
     metrics_parser.add_argument("--model", type=str, default="./output/bert_model")
-    # FIX: Auch metrics braucht dieses Argument, damit die Architektur korrekt geladen wird
     metrics_parser.add_argument(
         "--use_jtrans",
         action="store_true",
@@ -48,8 +45,7 @@ def main():
 
     args = parser.parse_args()
 
-    # --- FIX: Sicherer Zugriff auf use_jtrans ---
-    # Falls ein Command das Argument nicht hat, nehmen wir False an
+
     Config.USE_JTRANS = getattr(args, "use_jtrans", False)
 
     if args.command == "train":
