@@ -38,7 +38,4 @@ env/
 .DS_Store
 Thumbs.db
 
-binAI/JTP_Paper_Version
-binAI/MLM
-binAI/JTP2
-binAI/MLM2
+binAI/JTP2x

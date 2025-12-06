@@ -1,11 +1,10 @@
-# src/config.py
 class Config:
     USE_JTRANS = False
 
     DATA_DIR = "../data/new_raw_data/"
     TRAIN_DIR = f"{DATA_DIR}/train"
     VAL_DIR = f"{DATA_DIR}/val"
-    OUTPUT_DIR = "../test_output"
+    OUTPUT_DIR = "../MLM_0"
     TOKENIZER_PATH = f"{OUTPUT_DIR}/tokenizer"
     MODEL_PATH = f"{OUTPUT_DIR}/bert_model"
 

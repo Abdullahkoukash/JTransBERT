@@ -2,7 +2,6 @@ import os
 import glob
 import shutil
 import torch
-import multiprocessing
 from torch.utils.data import DataLoader
 from torch.optim import AdamW
 from tqdm import tqdm
@@ -108,8 +107,8 @@ def run_training():
     tokenizer = BertTokenizerFast.from_pretrained(Config.TOKENIZER_PATH)
 
     # 2. Datasets & Loader
-    train_files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")[:1]
-    val_files = glob.glob(f"{Config.VAL_DIR}/*.txt")[:1]
+    train_files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")
+    val_files = glob.glob(f"{Config.VAL_DIR}/*.txt")
 
     logger.info(f"Files: {len(train_files)} Train, {len(val_files)} Val")
 
@@ -117,7 +116,7 @@ def run_training():
     train_ds = BinaryDataset(train_files, tokenizer, Config, deterministic=False)
     val_ds = BinaryDataset(val_files, tokenizer, Config, deterministic=True)
 
-    num_workers = min(4, os.cpu_count())
+    num_workers = min(8, os.cpu_count())
 
     train_loader = DataLoader(
         train_ds,
