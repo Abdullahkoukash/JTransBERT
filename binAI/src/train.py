@@ -1,8 +1,8 @@
-# src/train.py
 import os
 import glob
-import torch
 import shutil
+import torch
+import multiprocessing
 from torch.utils.data import DataLoader
 from torch.optim import AdamW
 from tqdm import tqdm
@@ -19,15 +19,13 @@ logger = setup_logger("Train")
 
 
 def train_tokenizer():
-    # 1. Alten Tokenizer löschen, um sauber zu starten
     if os.path.exists(Config.TOKENIZER_PATH):
         logger.warning(f"Lösche alten Tokenizer in {Config.TOKENIZER_PATH}...")
         shutil.rmtree(Config.TOKENIZER_PATH)
 
     logger.info("Erstelle Trainings-Korpus...")
-    files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")[:2000]
+    files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")[:]
 
-    # Normalizer holen
     num_classes = getattr(Config, "NUM_JTP_CLASSES", Config.MAX_LEN)
     normalizer = AssemblyNormalizer(num_jump_classes=num_classes)
 
@@ -39,7 +37,6 @@ def train_tokenizer():
                     for line in infile:
                         parts = line.strip().split("\t")
                         if len(parts) >= 3:
-                            # Wir nutzen hier die Normalisierung für das Vokabular
                             raw = parts[1] + " " + parts[2]
                             clean = normalizer.normalize_for_tokenizer_training(raw)
                             f.write(clean + "\n")
@@ -48,10 +45,8 @@ def train_tokenizer():
 
     logger.info("Trainiere WordPiece Tokenizer (Rust Basis)...")
 
-    # Basis-Training mit dem schnellen Rust-Tokenizer
     tokenizer = BertWordPieceTokenizer(clean_text=True, lowercase=True)
 
-    # Wir übergeben die Special Tokens hier für das Vokabular-Training
     tokenizer.train(
         files=[corpus_file],
         vocab_size=Config.VOCAB_SIZE,
@@ -59,17 +54,13 @@ def train_tokenizer():
         special_tokens=normalizer.ALL_SPECIAL_TOKENS,
     )
 
-    # --- HIER KOMMT DAS FEEDBACK DEINES FREUNDES ZUM TRAGEN ---
     logger.info(
         "Konvertiere zu Transformers Tokenizer und registriere Special Tokens..."
     )
 
-    # 1. Wir speichern erst das Vokabular temporär
     os.makedirs(Config.TOKENIZER_PATH, exist_ok=True)
     tokenizer.save_model(Config.TOKENIZER_PATH)
 
-    # 2. Wir laden es als "echten" HF Tokenizer
-    # Das erlaubt uns, die "split_special_tokens" Logik zu kontrollieren
     fast_tokenizer = BertTokenizerFast(
         vocab_file=os.path.join(Config.TOKENIZER_PATH, "vocab.txt"),
         do_lower_case=True,
@@ -83,45 +74,66 @@ def train_tokenizer():
         strip_accents=None,
     )
 
-    # 3. DAS IST DER MISSING LINK: Explizites Hinzufügen als Special Tokens
-    # Damit wird garantiert, dass sie nicht zerhackt werden.
-    # Wir fügen ALLE unsere Tokens (auch JUMP_...) als special tokens hinzu.
-    # Dein Freund meinte, JUMP ginge auch als normal, aber als Special ist es sicherer gegen Splitting.
     fast_tokenizer.add_special_tokens(
         {"additional_special_tokens": normalizer.ALL_SPECIAL_TOKENS}
     )
 
-    # 4. Speichern der kompletten Konfiguration (tokenizer.json + special_tokens_map.json)
     fast_tokenizer.save_pretrained(Config.TOKENIZER_PATH)
 
     if os.path.exists(corpus_file):
         os.remove(corpus_file)
 
-    logger.info(
-        f"Tokenizer mit registrierten Special Tokens gespeichert in {Config.TOKENIZER_PATH}"
-    )
+    logger.info(f"Tokenizer mit Special Tokens gespeichert in {Config.TOKENIZER_PATH}")
+
+
+def calculate_accuracy(logits, labels):
+    if logits is None or labels is None:
+        return 0.0
+
+    predictions = torch.argmax(logits, dim=-1)
+    mask = labels != -100
+
+    correct = (predictions == labels) & mask
+    num_correct = correct.sum().item()
+    num_total = mask.sum().item()
+
+    if num_total == 0:
+        return 0.0
+    return num_correct / num_total
 
 
 def run_training():
-    # ... (Code von oben kopieren oder lassen, nur train_tokenizer wurde geändert)
-    # Hier kurz der Anfang, damit der Kontext klar ist:
+    # 1. Tokenizer
     train_tokenizer()
     tokenizer = BertTokenizerFast.from_pretrained(Config.TOKENIZER_PATH)
 
-    # ... Rest identisch zu deiner Datei ...
-    train_files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")
-    val_files = glob.glob(f"{Config.VAL_DIR}/*.txt")[:500]
+    # 2. Datasets & Loader
+    train_files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")[:1]
+    val_files = glob.glob(f"{Config.VAL_DIR}/*.txt")[:1]
 
     logger.info(f"Files: {len(train_files)} Train, {len(val_files)} Val")
 
-    train_ds = BinaryDataset(train_files, tokenizer, Config)
-    val_ds = BinaryDataset(val_files, tokenizer, Config)
+    # Train = Zufall, Val = Deterministisch
+    train_ds = BinaryDataset(train_files, tokenizer, Config, deterministic=False)
+    val_ds = BinaryDataset(val_files, tokenizer, Config, deterministic=True)
+
+    num_workers = min(4, os.cpu_count())
 
     train_loader = DataLoader(
-        train_ds, batch_size=Config.BATCH_SIZE, shuffle=True, num_workers=0
+        train_ds,
+        batch_size=Config.BATCH_SIZE,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=True,
+        prefetch_factor=2,
     )
     val_loader = DataLoader(
-        val_ds, batch_size=Config.BATCH_SIZE, shuffle=False, num_workers=0
+        val_ds,
+        batch_size=Config.BATCH_SIZE,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True,
+        prefetch_factor=2,
     )
 
     if torch.cuda.is_available():
@@ -131,20 +143,29 @@ def run_training():
     else:
         device = torch.device("cpu")
 
-    logger.info(f"Hardware: {device} | JTrans: {Config.USE_JTRANS}")
+    print(f"training on device: {device}")
 
     model = JTransBERT(Config).to(device)
     optimizer = AdamW(model.parameters(), lr=Config.LEARNING_RATE)
 
+    # 4. Logging
     log_dir = os.path.join(Config.OUTPUT_DIR, "runs")
+    if os.path.exists(log_dir):
+        shutil.rmtree(log_dir)
     writer = SummaryWriter(log_dir=log_dir)
     global_step = 0
 
     try:
         for epoch in range(Config.EPOCHS):
             logger.info(f"--- Start Epoche {epoch + 1}/{Config.EPOCHS} ---")
+
+            # === TRAINING ===
             model.train()
             total_train_loss = 0
+
+            total_train_mlm = 0
+            total_train_jtp = 0
+
             train_bar = tqdm(train_loader, desc=f"Training Ep {epoch + 1}")
 
             for batch in train_bar:
@@ -157,24 +178,126 @@ def run_training():
 
                 optimizer.zero_grad()
                 outputs = model(input_ids, attention_mask, labels_mlm, labels_jtp)
+
                 loss = outputs["loss"]
                 loss.backward()
                 optimizer.step()
 
                 current_loss = loss.item()
-                total_train_loss += current_loss
+                mlm_part = outputs.get("mlm_loss", 0.0)
+                if isinstance(mlm_part, torch.Tensor):
+                    mlm_part = mlm_part.item()
 
+                jtp_part = outputs.get("jtp_loss", 0.0)
+                if isinstance(jtp_part, torch.Tensor):
+                    jtp_part = jtp_part.item()
+
+                # Akkum
+                total_train_loss += current_loss
+                total_train_mlm += mlm_part
+                total_train_jtp += jtp_part
+
+                # Step Logging
                 if global_step % 50 == 0:
-                    writer.add_scalar("Train/Step_Loss", current_loss, global_step)
+                    writer.add_scalar(
+                        "Train_Step/Total_Loss", current_loss, global_step
+                    )
+                    writer.add_scalar("Train_Step/MLM_Loss", mlm_part, global_step)
+                    if Config.USE_JTRANS:
+                        writer.add_scalar("Train_Step/JTP_Loss", jtp_part, global_step)
 
                 global_step += 1
                 train_bar.set_postfix(loss=f"{current_loss:.4f}")
 
+            # --- EPOCH LOGGING (TRAIN) ---
             avg_train_loss = total_train_loss / len(train_loader)
-            logger.info(f"Train Loss: {avg_train_loss:.4f}")
-            writer.add_scalar("Train/Epoch_Loss", avg_train_loss, epoch)
+            avg_train_mlm = total_train_mlm / len(train_loader)
+            avg_train_jtp = total_train_jtp / len(train_loader)
 
-            # Validation und Save Code hier... (wie in deiner Datei)
+            logger.info(
+                f"Train Ep {epoch + 1} | Total: {avg_train_loss:.4f} | MLM: {avg_train_mlm:.4f} | JTP: {avg_train_jtp:.4f}"
+            )
+
+            writer.add_scalar("Train_Epoch/Total_Loss", avg_train_loss, epoch)
+            writer.add_scalar("Train_Epoch/MLM_Loss", avg_train_mlm, epoch)
+            if Config.USE_JTRANS:
+                writer.add_scalar("Train_Epoch/JTP_Loss", avg_train_jtp, epoch)
+
+            # === VALIDATION ===
+            logger.info("Start VALIDATION...")
+            model.eval()
+
+            total_val_loss = 0
+            total_val_mlm = 0
+            total_val_jtp = 0
+
+            total_mlm_acc = 0
+            total_jtp_acc = 0
+            steps_with_jtp = 0
+
+            with torch.no_grad():
+                for batch in tqdm(val_loader, desc="Validierung"):
+                    input_ids = batch["input_ids"].to(device)
+                    attention_mask = batch["attention_mask"].to(device)
+                    labels_mlm = batch["labels_mlm"].to(device)
+                    labels_jtp = (
+                        batch["labels_jtp"].to(device) if Config.USE_JTRANS else None
+                    )
+
+                    outputs = model(input_ids, attention_mask, labels_mlm, labels_jtp)
+
+                    # Losses extrahieren
+                    total_val_loss += outputs["loss"].item()
+
+                    mlm_part = outputs.get("mlm_loss", 0.0)
+                    if isinstance(mlm_part, torch.Tensor):
+                        mlm_part = mlm_part.item()
+                    total_val_mlm += mlm_part
+
+                    jtp_part = outputs.get("jtp_loss", 0.0)
+                    if isinstance(jtp_part, torch.Tensor):
+                        jtp_part = jtp_part.item()
+                    total_val_jtp += jtp_part
+
+                    # Accuracy berechnen
+                    total_mlm_acc += calculate_accuracy(
+                        outputs["mlm_logits"], labels_mlm
+                    )
+
+                    if Config.USE_JTRANS and labels_jtp is not None:
+                        # JTP Acc nur berechnen, wenn Labels im Batch vorhanden waren
+                        if (labels_jtp != -100).any():
+                            acc_jtp = calculate_accuracy(
+                                outputs["jtp_logits"], labels_jtp
+                            )
+                            total_jtp_acc += acc_jtp
+                            steps_with_jtp += 1
+
+            # --- EPOCH LOGGING (VAL) ---
+            avg_val_loss = total_val_loss / len(val_loader)
+            avg_val_mlm = total_val_mlm / len(val_loader)
+            avg_val_jtp = total_val_jtp / len(val_loader)
+
+            avg_mlm_acc = total_mlm_acc / len(val_loader)
+            avg_jtp_acc = total_jtp_acc / max(steps_with_jtp, 1)
+
+            logger.info(
+                f"Val Ep {epoch + 1}   | Total: {avg_val_loss:.4f} | MLM: {avg_val_mlm:.4f} | JTP: {avg_val_jtp:.4f}"
+            )
+            logger.info(
+                f"                | MLM Acc: {avg_mlm_acc:.2%} | JTP Acc: {avg_jtp_acc:.2%}"
+            )
+
+            # TensorBoard Val Logs
+            writer.add_scalar("Val_Epoch/Total_Loss", avg_val_loss, epoch)
+            writer.add_scalar("Val_Epoch/MLM_Loss", avg_val_mlm, epoch)
+            writer.add_scalar("Val_Epoch/MLM_Accuracy", avg_mlm_acc, epoch)
+
+            if Config.USE_JTRANS:
+                writer.add_scalar("Val_Epoch/JTP_Loss", avg_val_jtp, epoch)
+                writer.add_scalar("Val_Epoch/JTP_Accuracy", avg_jtp_acc, epoch)
+
+            # Save Checkpoint
             save_path = f"{Config.MODEL_PATH}_ep{epoch + 1}"
             os.makedirs(save_path, exist_ok=True)
             model.save_pretrained(save_path)
@@ -185,3 +308,4 @@ def run_training():
         os.makedirs(Config.MODEL_PATH, exist_ok=True)
         model.save_pretrained(Config.MODEL_PATH)
         tokenizer.save_pretrained(Config.MODEL_PATH)
+        logger.info("Training beendet.")

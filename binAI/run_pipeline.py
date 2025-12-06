@@ -1,6 +1,7 @@
 import argparse
 import sys
 import os
+import shutil  # <--- NEU: Zum Kopieren von Dateien
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "src"))
 
@@ -47,6 +48,21 @@ def main():
 
     if args.command == "train":
         print(f"Modus: Training | JTrans: {Config.USE_JTRANS}")
+
+        try:
+            os.makedirs(Config.OUTPUT_DIR, exist_ok=True)
+
+            src_config_path = os.path.join(
+                os.path.dirname(__file__), "src", "config.py"
+            )
+            dst_config_path = os.path.join(Config.OUTPUT_DIR, "train_config.py")
+
+            shutil.copy(src_config_path, dst_config_path)
+            print(f"-> Konfiguration gesichert unter: {dst_config_path}")
+
+        except Exception as e:
+            print(f"WARNUNG: Konnte config.py nicht sichern: {e}")
+
         run_training()
 
     elif args.command == "sim":

@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH -J JTRANS
+#SBATCH -J MLM
 #SBATCH -D ./
 #SBATCH --partition=All
 
@@ -10,4 +10,5 @@
 
 source /home/k/koukash/binary-BERT/binAI/bAI/bin/activate
 TOKENIZERS_PARALLELISM=false python3 ../run_pipeline.py train --use_jtrans
+
 
