@@ -29,9 +29,7 @@ def main():
     eval_parser.add_argument("file1", type=str)
     eval_parser.add_argument("file2", type=str)
     eval_parser.add_argument("--model", type=str, default="./output/bert_model")
-    eval_parser.add_argument(
-        "--use_jtrans", action="store_true"
-    ) 
+    eval_parser.add_argument("--use_jtrans", action="store_true")
 
     metrics_parser = subparsers.add_parser(
         "metrics", help="Berechnet Precision, MRR, nDCG"
@@ -44,7 +42,6 @@ def main():
     )
 
     args = parser.parse_args()
-
 
     Config.USE_JTRANS = getattr(args, "use_jtrans", False)
 
