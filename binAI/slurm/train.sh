@@ -9,6 +9,7 @@
 
 
 source /home/k/koukash/binary-BERT/binAI/bAI/bin/activate
-TOKENIZERS_PARALLELISM=false python3 ../run_pipeline.py train --use_jtrans
+TOKENIZERS_PARALLELISM=false python3 ../run_pipeline.py train
+#TOKENIZERS_PARALLELISM=false python3 ../run_pipeline.py train --use_jtrans
 
 
