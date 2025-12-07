@@ -14,8 +14,8 @@ class Config:
     NUM_LAYERS = 6
     NUM_HEADS = 12
 
-    BATCH_SIZE = 4
-    EPOCHS = 5
+    BATCH_SIZE = 16
+    EPOCHS = 50
     LEARNING_RATE = 5e-5
 
     NUM_JTP_CLASSES = MAX_LEN

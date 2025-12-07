@@ -16,10 +16,6 @@ K_VALUES = [1, 5, 10]  # Für Precision@K (wir messen @1, @5 und @10)
 
 
 def extract_label_from_filename(filename):
-    """
-    Versucht, das 'Label' (Programm-Name) aus dem Dateinamen zu extrahieren.
-    Beispiel: 'x64-gcc-9-O3_clamscan.txt' -> 'clamscan'
-    """
     base = os.path.basename(filename).replace(".txt", "")
     if "_" in base:
         return base.split("_")[-1]
@@ -27,10 +23,6 @@ def extract_label_from_filename(filename):
 
 
 def get_binary_embedding(model, tokenizer, filepath, device):
-    """
-    Berechnet EINEN Vektor für eine ganze Binary-Datei.
-    Strategie: Sliding Window über die Datei -> Mean Pooling aller Chunks.
-    """
     from .utils import AssemblyNormalizer
 
     norm = AssemblyNormalizer()
@@ -47,7 +39,6 @@ def get_binary_embedding(model, tokenizer, filepath, device):
     full_text = " ".join(lines)
     tokens = tokenizer(full_text, add_special_tokens=False)["input_ids"]
 
-    # Chunking (Sliding Window mit Overlap)
     chunk_size = 510
     stride = 256
 
@@ -195,12 +186,19 @@ def calculate_metrics(model_path):
     print(f"Schreibe Ergebnisse in: {csv_path}")
 
     # Datenstruktur für CSV
-    header = ["Model_Path", "Precision@1", "Precision@5", "Precision@10", "MRR", "nDCG@10"]
+    header = [
+        "Model_Path",
+        "Precision@1",
+        "Precision@5",
+        "Precision@10",
+        "MRR",
+        "nDCG@10",
+    ]
     row = [model_path, avg_p1, avg_p5, avg_p10, avg_mrr, avg_ndcg]
 
     try:
         # Datei im Schreibmodus öffnen (überschreibt existierende Datei oder erstellt neu)
-        with open(csv_path, mode='w', newline='', encoding='utf-8') as f:
+        with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(header)
             writer.writerow(row)
@@ -209,7 +207,6 @@ def calculate_metrics(model_path):
         print(f"Fehler beim Speichern der CSV: {e}")
 
 
-if __name__ == "__main__":
-    # Beispielaufruf
-    # calculate_metrics(r"Pfad/Zu/Deinem/Modell")
-    pass
+# if __name__ == "__main__":
+#     # calculate_metrics(r"Pfad/Zu/Modell")
+#     pass
