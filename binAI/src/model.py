@@ -1,9 +1,7 @@
-# src/model.py
 import torch
 import torch.nn as nn
-from transformers import BertConfig, BertModel, BertForMaskedLM
+from transformers import BertConfig, BertForMaskedLM
 import os
-
 
 class JTransBERT(nn.Module):
     def __init__(self, config_obj):
@@ -21,6 +19,7 @@ class JTransBERT(nn.Module):
         self.bert_mlm = BertForMaskedLM(self.bert_config)
 
         if self.use_jtrans:
+            # Classification Head: Input (Hidden Size) -> Output (Position Index 0-512)
             self.jtp_head = nn.Sequential(
                 nn.Linear(config_obj.HIDDEN_SIZE, config_obj.HIDDEN_SIZE),
                 nn.GELU(),
@@ -36,14 +35,10 @@ class JTransBERT(nn.Module):
             output_hidden_states=True,
         )
 
-        if outputs.loss is not None:
-            loss = outputs.loss
-        else:
-            loss = torch.tensor(0.0, device=input_ids.device)
-
+        loss = outputs.loss if outputs.loss is not None else torch.tensor(0.0, device=input_ids.device)
         mlm_logits = outputs.logits
-        jtp_loss = torch.tensor(0.0, device=input_ids.device)
         jtp_logits = None
+        jtp_loss = torch.tensor(0.0, device=input_ids.device)
 
         if self.use_jtrans:
             last_hidden_state = outputs.hidden_states[-1]
@@ -51,6 +46,7 @@ class JTransBERT(nn.Module):
 
             if labels_jtp is not None:
                 loss_fct = nn.CrossEntropyLoss()
+                # View(-1) flattens batches, so we calculate loss over all tokens
                 jtp_loss = loss_fct(
                     jtp_logits.view(-1, self.jtp_head[-1].out_features),
                     labels_jtp.view(-1),
@@ -59,19 +55,11 @@ class JTransBERT(nn.Module):
 
         return {
             "loss": loss,
-            "mlm_loss": outputs.loss if outputs.loss is not None else 0.0,
+            "mlm_loss": outputs.loss,
             "jtp_loss": jtp_loss,
             "mlm_logits": mlm_logits,
             "jtp_logits": jtp_logits,
         }
-
-    #  @classmethod
-    #  def from_pretrained(cls, path, config_obj):
-    #      model = cls(config_obj)
-    #      model.bert_mlm = BertForMaskedLM.from_pretrained(path)
-    #      if model.use_jtrans and os.path.exists(f"{path}/jtp_head.pt"):
-    #          model.jtp_head.load_state_dict(torch.load(f"{path}/jtp_head.pt"))
-    #      return model
 
     @classmethod
     def from_pretrained(cls, path, config_obj):
@@ -79,15 +67,8 @@ class JTransBERT(nn.Module):
         model.bert_mlm = BertForMaskedLM.from_pretrained(path)
 
         if model.use_jtrans and os.path.exists(f"{path}/jtp_head.pt"):
-            # Dynamische Geräte-Auswahl: Wenn CUDA da ist, nimm es, sonst CPU
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            # Lade den State Dictionary mit der korrekten map_location
-            state_dict = torch.load(
-                f"{path}/jtp_head.pt",
-                map_location=torch.device(device),
-                weights_only=True,
-            )
-
+            state_dict = torch.load(f"{path}/jtp_head.pt", map_location=torch.device(device), weights_only=True)
             model.jtp_head.load_state_dict(state_dict)
 
         return model
