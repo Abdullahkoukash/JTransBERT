@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH -J TR-X64
+#SBATCH -J TT-X64
 #SBATCH -D ./
 #SBATCH --partition=All
 

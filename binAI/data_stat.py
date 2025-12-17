@@ -37,7 +37,8 @@ def analyze_data():
     print(f"\n{'#' * 60}")
     print(f" DATASET ANALYSIS TOOL (CSV EXPORT)")
     print(f"{'#' * 60}\n")
-
+#    Config.TOKENIZER_PATH = r"./MLM_JTRANS_OPT/tokenizer"    
+    	
     if not os.path.exists(Config.TOKENIZER_PATH):
         print(
             "FEHLER: Kein Tokenizer gefunden. Bitte erst Training/Pipeline kurz starten."

@@ -10,8 +10,7 @@ from .utils import AssemblyNormalizer, setup_logger
 from .config import Config
 
 logger = setup_logger("Preprocess")
-CHUNK_SIZE = 1000
-
+CHUNK_SIZE = 10000
 
 def train_tokenizer():
     if os.path.exists(Config.TOKENIZER_PATH):
@@ -31,17 +30,14 @@ def train_tokenizer():
         with open(corpus_file, "w", encoding="utf-8") as f:
             for file_path in tqdm(files, desc="Corpus Build"):
                 try:
-                    with open(
-                        file_path, "r", encoding="utf-8", errors="ignore"
-                    ) as infile:
+                    with open(file_path, "r", encoding="utf-8", errors="ignore") as infile:
                         for line in infile:
                             parts = line.strip().split("\t")
                             if len(parts) >= 3:
                                 raw = parts[1] + " " + parts[2]
                                 clean = normalizer.normalize_for_tokenizer_training(raw)
                                 f.write(clean + "\n")
-                except:
-                    continue
+                except: continue
 
         logger.info("Trainiere WordPiece Tokenizer...")
         tokenizer = BertWordPieceTokenizer(clean_text=True, lowercase=True)
@@ -54,131 +50,112 @@ def train_tokenizer():
 
         os.makedirs(Config.TOKENIZER_PATH, exist_ok=True)
         tokenizer.save_model(Config.TOKENIZER_PATH)
-
-        # Convert to Fast Tokenizer
+        
         fast_tokenizer = BertTokenizerFast(
             vocab_file=os.path.join(Config.TOKENIZER_PATH, "vocab.txt"),
             do_lower_case=True,
-            unk_token="[UNK]",
-            sep_token="[SEP]",
-            pad_token="[PAD]",
-            cls_token="[CLS]",
-            mask_token="[MASK]",
-            clean_text=True,
+            unk_token="[UNK]", sep_token="[SEP]", pad_token="[PAD]",
+            cls_token="[CLS]", mask_token="[MASK]", clean_text=True,
             tokenize_chinese_chars=False,
         )
-        fast_tokenizer.add_special_tokens(
-            {"additional_special_tokens": normalizer.ALL_SPECIAL_TOKENS}
-        )
+        fast_tokenizer.add_special_tokens({"additional_special_tokens": normalizer.ALL_SPECIAL_TOKENS})
         fast_tokenizer.save_pretrained(Config.TOKENIZER_PATH)
-        logger.info(f"Tokenizer gespeichert: {Config.TOKENIZER_PATH}")
 
     finally:
-        if os.path.exists(corpus_file):
-            os.remove(corpus_file)
-
+        if os.path.exists(corpus_file): os.remove(corpus_file)
 
 def _process_file_list(file_paths, tokenizer, normalizer, output_name):
     save_dir = os.path.join(Config.OUTPUT_DIR, "processed", output_name)
-    if os.path.exists(save_dir):
-        shutil.rmtree(save_dir)
+    if os.path.exists(save_dir): shutil.rmtree(save_dir)
     os.makedirs(save_dir, exist_ok=True)
 
     data_buffer = []
     chunk_counter = 0
 
-    logger.info(f"Processing {output_name} -> {save_dir}")
+    min_func_len = getattr(Config, "MIN_FUNC_TOKENS", 20)
+
+    # --- PERFORMANCE OPTIMIERUNG ---
+    vocab_dict = tokenizer.get_vocab()
+    cls_id = tokenizer.cls_token_id
+    sep_id = tokenizer.sep_token_id
+    pad_id = tokenizer.pad_token_id
+    
+    # Fallback ID für [CONST] cachen
+    const_token_str = normalizer.TOK_CONST
+    const_id = vocab_dict.get(const_token_str, tokenizer.unk_token_id)
+
+    logger.info(f"Processing {output_name} -> {save_dir} (Min Len: {min_func_len})")
 
     for fp in tqdm(file_paths, desc=f"Proc {output_name}"):
         try:
             with open(fp, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
-        except:
-            continue
+        except: continue
 
         lines = content.splitlines()
         current_func_lines = []
         in_func = False
         file_functions = []
 
-        # Split into Functions
         for line in lines:
             if line.startswith("### FUNC:"):
                 in_func = True
                 current_func_lines = []
             elif line.startswith("### ENDFUNC"):
                 in_func = False
-                if current_func_lines:
-                    file_functions.append(current_func_lines)
+                if current_func_lines: file_functions.append(current_func_lines)
             elif in_func:
                 current_func_lines.append(line)
 
         for func_lines in file_functions:
-            # === PASS 1: Parse instructions & Map Address to Object ===
+            # PASS 1: Parse instructions
             parsed_instrs = []
             addr_to_instr = {}
-
             for line in func_lines:
                 parts = line.strip().split("\t")
                 if len(parts) >= 2:
                     try:
                         addr = int(parts[0], 16)
                         instr_obj = {
-                            "addr": addr,
-                            "mnemonic": parts[1].strip(),
+                            "addr": addr, "mnemonic": parts[1].strip(),
                             "op_str": parts[2] if len(parts) > 2 else "",
-                            "token_start_idx": -1,  # Will be calculated
+                            "token_start_idx": -1
                         }
                         parsed_instrs.append(instr_obj)
                         addr_to_instr[addr] = instr_obj
-                    except:
-                        pass
+                    except: pass
+            if not parsed_instrs: continue
 
-            if not parsed_instrs:
-                continue
-
-            # === PASS 2: Calculate Token Positions (Simulation) ===
-            current_token_idx = 1  # Start at 1 because of [CLS]
-
+            # PASS 2: Calculate Token Positions
+            current_token_idx = 1 
             for instr in parsed_instrs:
                 if current_token_idx >= Config.MAX_LEN - 1:
-                    instr["token_start_idx"] = -1  # Out of bounds
+                    instr["token_start_idx"] = -1
                 else:
                     instr["token_start_idx"] = current_token_idx
-
-                # Count Mnemonic Tokens
+                
                 norm_mnem = normalizer.normalize_keep_numbers(instr["mnemonic"])
-                ids_mnem = tokenizer(norm_mnem, add_special_tokens=False)["input_ids"]
-                current_token_idx += len(ids_mnem)
+                current_token_idx += len(tokenizer(norm_mnem, add_special_tokens=False)["input_ids"])
 
-                # Count Operand Tokens
                 clean_op = normalizer.normalize_keep_numbers(instr["op_str"])
-                # Simple logic: If it looks like a number/hex, it becomes 1 token ([CONST] or [JUMP_ID])
-                # otherwise normal tokenization
                 for tok in clean_op.split():
-                    if re.fullmatch(r"-?0x[0-9a-fA-F]+", tok) or re.fullmatch(
-                        r"-?\d+", tok
-                    ):
-                        current_token_idx += 1
+                    if re.fullmatch(r"-?0x[0-9a-fA-F]+", tok) or re.fullmatch(r"-?\d+", tok):
+                        current_token_idx += 1 
                     else:
-                        ids_op = tokenizer(tok, add_special_tokens=False)["input_ids"]
-                        current_token_idx += len(ids_op)
+                        current_token_idx += len(tokenizer(tok, add_special_tokens=False)["input_ids"])
 
-            # === PASS 3: Generate Final Tokens & Labels ===
-            final_tokens = [tokenizer.cls_token_id]
-            final_labels_jtp = [-100]  # -100 = Ignore
+            # PASS 3: Generate Final Tokens & [JUMP_XXX]
+            final_tokens = [cls_id]
+            final_labels_jtp = [-100]
 
             for instr in parsed_instrs:
-                if len(final_tokens) >= Config.MAX_LEN - 1:
-                    break
-
-                # 1. Mnemonic
+                if len(final_tokens) >= Config.MAX_LEN - 1: break
+                
                 norm_mnem = normalizer.normalize_keep_numbers(instr["mnemonic"])
                 mnem_ids = tokenizer(norm_mnem, add_special_tokens=False)["input_ids"]
                 final_tokens.extend(mnem_ids)
                 final_labels_jtp.extend([-100] * len(mnem_ids))
 
-                # 2. Operands
                 clean_op = normalizer.normalize_keep_numbers(instr["op_str"])
                 is_jump_instr = normalizer.is_jump(instr["mnemonic"])
 
@@ -187,102 +164,90 @@ def _process_file_list(file_paths, tokenizer, normalizer, output_name):
                     is_target = False
                     tgt_idx = -1
 
-                    # Check for Address/Number
-                    if re.fullmatch(r"-?0x[0-9a-fA-F]+", tok) or re.fullmatch(
-                        r"-?\d+", tok
-                    ):
+                    if re.fullmatch(r"-?0x[0-9a-fA-F]+", tok) or re.fullmatch(r"-?\d+", tok):
                         try:
                             val = int(tok, 16) if "0x" in tok.lower() else int(tok)
-
-                            # JTRANS LOGIC: If Jump & Target is known -> Label = Token Index
+                            
+                            # --- STRICT PAPER LOGIC START ---
+                            # Wir prüfen strikt, ob wir ein gültiges JUMP-Token generieren können.
                             if is_jump_instr and (val in addr_to_instr):
                                 target_obj = addr_to_instr[val]
                                 t_idx = target_obj["token_start_idx"]
-
+                                
                                 if t_idx != -1 and t_idx < Config.MAX_LEN:
-                                    # Input is CONST/LOC (masked later in dataset), Label is INDEX
-                                    ftok_id = [
-                                        tokenizer.convert_tokens_to_ids(
-                                            normalizer.TOK_CONST
-                                        )
-                                    ]
-                                    is_target = True
-                                    tgt_idx = t_idx
+                                    jump_token_str = f"[JUMP_{t_idx}]"
+                                    
+                                    # CHECK: Existiert das Token wirklich?
+                                    if jump_token_str in vocab_dict:
+                                        ftok_id = [vocab_dict[jump_token_str]]
+                                        is_target = True  # NUR HIER IST ES EIN TARGET!
+                                        tgt_idx = t_idx
+                                    else:
+                                        # Fallback auf CONST -> KEIN TARGET
+                                        ftok_id = [const_id]
+                                        is_target = False
                                 else:
-                                    ftok_id = [
-                                        tokenizer.convert_tokens_to_ids(
-                                            normalizer.TOK_CONST
-                                        )
-                                    ]
+                                    # Out of bounds -> CONST -> KEIN TARGET
+                                    ftok_id = [const_id]
+                                    is_target = False
                             else:
-                                ftok_id = [
-                                    tokenizer.convert_tokens_to_ids(
-                                        normalizer.TOK_CONST
-                                    )
-                                ]
-                        except:
-                            ftok_id = [
-                                tokenizer.convert_tokens_to_ids(normalizer.TOK_CONST)
-                            ]
-                    else:
-                        # Normal text
-                        ftok_id = tokenizer(tok, add_special_tokens=False)["input_ids"]
+                                # Kein Sprungbefehl -> CONST -> KEIN TARGET
+                                ftok_id = [const_id]
+                                is_target = False
+                            # --- STRICT PAPER LOGIC END ---
 
-                    if len(final_tokens) + len(ftok_id) >= Config.MAX_LEN - 1:
-                        break
+                        except:
+                            ftok_id = [const_id]
+                            is_target = False
+                    else:
+                        ftok_id = tokenizer(tok, add_special_tokens=False)["input_ids"]
+                    
+                    if len(final_tokens) + len(ftok_id) >= Config.MAX_LEN - 1: break
 
                     final_tokens.extend(ftok_id)
-
-                    # Labels creation
                     lbls = [-100] * len(ftok_id)
-                    if is_target:
-                        lbls[0] = tgt_idx  # The label is the token index!
+                    
+                    if is_target: 
+                        lbls[0] = tgt_idx 
+                    
                     final_labels_jtp.extend(lbls)
 
-            # Padding
-            final_tokens.append(tokenizer.sep_token_id)
-            final_labels_jtp.append(-100)
+            # FILTER: Mindestlänge
+            if len(final_tokens) < min_func_len:
+                continue
 
+            final_tokens.append(sep_id)
+            final_labels_jtp.append(-100)
+            
+            # Padding
             pad_len = Config.MAX_LEN - len(final_tokens)
             if pad_len > 0:
-                final_tokens.extend([tokenizer.pad_token_id] * pad_len)
+                final_tokens.extend([pad_id] * pad_len)
                 final_labels_jtp.extend([-100] * pad_len)
-            else:
-                final_tokens = final_tokens[: Config.MAX_LEN]
-                final_labels_jtp = final_labels_jtp[: Config.MAX_LEN]
+            
+            final_tokens = final_tokens[:Config.MAX_LEN]
+            final_labels_jtp = final_labels_jtp[:Config.MAX_LEN]
 
-            data_buffer.append(
-                {
-                    "input_ids": torch.tensor(final_tokens, dtype=torch.long),
-                    "attention_mask": torch.tensor(
-                        [1 if t != tokenizer.pad_token_id else 0 for t in final_tokens],
-                        dtype=torch.bool,
-                    ),
-                    "labels_jtp": torch.tensor(final_labels_jtp, dtype=torch.long),
-                }
-            )
+            data_buffer.append({
+                "input_ids": torch.tensor(final_tokens, dtype=torch.long),
+                "attention_mask": torch.tensor([1 if t != pad_id else 0 for t in final_tokens], dtype=torch.bool),
+                "labels_jtp": torch.tensor(final_labels_jtp, dtype=torch.long)
+            })
 
             if len(data_buffer) >= CHUNK_SIZE:
-                torch.save(
-                    data_buffer, os.path.join(save_dir, f"chunk_{chunk_counter}.pt")
-                )
+                torch.save(data_buffer, os.path.join(save_dir, f"chunk_{chunk_counter}.pt"))
                 data_buffer = []
                 chunk_counter += 1
 
     if data_buffer:
         torch.save(data_buffer, os.path.join(save_dir, f"chunk_{chunk_counter}.pt"))
 
-
 def run_full_preprocessing():
-    logger.info("=== START JTRANS PREPROCESSING ===")
+    logger.info("=== START JTRANS PREPROCESSING (STRICT JTP LOGIC) ===")
     train_tokenizer()
     tokenizer = BertTokenizerFast.from_pretrained(Config.TOKENIZER_PATH)
-    normalizer = AssemblyNormalizer()  # Config loaded internally
-
-    _process_file_list(
-        glob.glob(f"{Config.TRAIN_DIR}/*.txt"), tokenizer, normalizer, "train"
-    )
-    _process_file_list(
-        glob.glob(f"{Config.VAL_DIR}/*.txt"), tokenizer, normalizer, "val"
-    )
+    normalizer = AssemblyNormalizer()
+    
+    _process_file_list(glob.glob(f"{Config.TRAIN_DIR}/*.txt"), tokenizer, normalizer, "train")
+    _process_file_list(glob.glob(f"{Config.VAL_DIR}/*.txt"), tokenizer, normalizer, "val")
     logger.info("=== PREPROCESSING DONE ===")

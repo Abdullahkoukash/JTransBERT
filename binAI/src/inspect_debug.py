@@ -7,8 +7,9 @@ from utils import AssemblyNormalizer
 from tqdm import tqdm
 
 
-REAL_FILE_PATH = "/Users/abdullah/Documents/Master/WS2526/BinAI/binary-BERT/binAI/data/new_raw_data/train/x64-clang-3.5-O0_dasync.so.txt"
-Config.TOKENIZER_PATH = "/Users/abdullah/Documents/Master/WS2526/BinAI/binary-BERT/binAI/MLM_JTRANS_OPT/tokenizer"
+REAL_FILE_PATH = "../data/new_raw_data/train/x64-clang-3.5-O0_dasync.so.txt"
+Config.TOKENIZER_PATH = f"../results/MLM_JTRANS_FINAL_FULL_TEST/tokenizer"
+
 
 if not os.path.exists(REAL_FILE_PATH):
     import glob

@@ -14,9 +14,9 @@ ECHTER_PFAD_ZU_DATASET = "../data/Dataset-1"
 OUTPUT_DIR_BASE = "../data/new_raw_data"
 
 SPLIT_FILES = {
-    "train": "../data/splits/train_files.txt",
-    #    "val": "../data/splits/val_files.txt",
-    #    "test": "../data/splits/test_files.txt",
+    #"train": "../data/splits/train_files.txt",
+     #  "val": "../data/splits/val_files.txt",
+     "test": "../data/splits/test_files.txt",
 }
 
 logging.getLogger("angr").setLevel(logging.ERROR)
