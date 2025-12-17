@@ -1,17 +1,20 @@
 class Config:
     USE_JTRANS = True 
 
-    DATA_DIR = "../data/TEST_DATASET/"
+    DATA_DIR = "../data/new_raw_data/"
+    PROCESSED_DAT_DIR = f"{DATA_DIR}/processed"
     TRAIN_DIR = f"{DATA_DIR}/train"
     VAL_DIR = f"{DATA_DIR}/val"
     TEST_DIR = f"{DATA_DIR}/test"
         
-    OUTPUT_DIR = "../results/MLM_01_TEST"
+    OUTPUT_DIR = "../results/MLM_01"
     TOKENIZER_PATH = f"{OUTPUT_DIR}/tokenizer"
     MODEL_PATH = f"{OUTPUT_DIR}/bert_model"
 
     VOCAB_SIZE = 10_000
-    MAX_LEN = 512
+
+    MAX_LEN = 256
+
     HIDDEN_SIZE = 768
     NUM_LAYERS = 6
     NUM_HEADS = 12
@@ -21,13 +24,12 @@ class Config:
     USE_AMP = False
 
     EPOCHS = 50 
-    LEARNING_RATE = 1e-5
+    LEARNING_RATE = 5e-6
     ADAM_EPSILON = 1e-6
 
     
     
-    MIN_FUNC_TOKENS = 5
-
+    MIN_FUNC_TOKENS = 16
 
     DEBUG_DATA_RATIO = 1.0 
 

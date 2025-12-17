@@ -1,7 +1,7 @@
 import argparse
 import sys
 import os
-import shutil  # <--- NEU: Zum Kopieren von Dateien
+import shutil 
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "src"))
 

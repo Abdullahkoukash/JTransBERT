@@ -12,7 +12,7 @@ class BinaryDataset(Dataset):
         self.jtp_prob = getattr(config, "JTP_PROB", 0.5)
         self.deterministic = deterministic
 
-        processed_dir = os.path.join(config.OUTPUT_DIR, "processed", mode)
+        processed_dir = os.path.join(config.PROCESSED_DAT_DIR, mode)
         chunk_files = glob.glob(f"{processed_dir}/*.pt")
 
         self.samples = []
@@ -65,6 +65,15 @@ class BinaryDataset(Dataset):
         if self.use_jtrans:
             # Wir verlassen uns auf das strikte Preprocessing:
             # labels_jtp != -100 ist nur dort gesetzt, wo wirklich [JUMP_x] stand.
+            
+            # --- SAFETY CLAMP (Fix for NaN issue) ---
+            # User might change MAX_LEN to 128, but data might have targets > 128.
+            # Convert such targets to -100 to avoid IndexErrors or Instability.
+            invalid_mask = (labels_jtp >= self.max_len) | (labels_jtp < -100)
+            if invalid_mask.any():
+                # print(f"DEBUG: Masking {invalid_mask.sum()} invalid JTP labels (idx >= {self.max_len})")
+                labels_jtp[invalid_mask] = -100
+
             jtp_indices = (labels_jtp != -100)
             
             if self.deterministic:

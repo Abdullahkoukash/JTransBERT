@@ -64,8 +64,13 @@ def train_tokenizer():
     finally:
         if os.path.exists(corpus_file): os.remove(corpus_file)
 
-def _process_file_list(file_paths, tokenizer, normalizer, output_name):
-    save_dir = os.path.join(Config.OUTPUT_DIR, "processed", output_name)
+def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
+    if not files: return
+
+    if save_root is None:
+        save_root = os.path.join(Config.OUTPUT_DIR, "processed")
+
+    save_dir = os.path.join(save_root, mode)
     if os.path.exists(save_dir): shutil.rmtree(save_dir)
     os.makedirs(save_dir, exist_ok=True)
 
@@ -84,9 +89,9 @@ def _process_file_list(file_paths, tokenizer, normalizer, output_name):
     const_token_str = normalizer.TOK_CONST
     const_id = vocab_dict.get(const_token_str, tokenizer.unk_token_id)
 
-    logger.info(f"Processing {output_name} -> {save_dir} (Min Len: {min_func_len})")
+    logger.info(f"Processing {mode} -> {save_dir} (Min Len: {min_func_len})")
 
-    for fp in tqdm(file_paths, desc=f"Proc {output_name}"):
+    for fp in tqdm(files, desc=f"Proc {mode}"):
         try:
             with open(fp, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
@@ -243,11 +248,26 @@ def _process_file_list(file_paths, tokenizer, normalizer, output_name):
         torch.save(data_buffer, os.path.join(save_dir, f"chunk_{chunk_counter}.pt"))
 
 def run_full_preprocessing():
-    logger.info("=== START JTRANS PREPROCESSING (STRICT JTP LOGIC) ===")
+    logger.info(f"=== START JTRANS PREPROCESSING (STRICT JTP LOGIC) ===")
+    
+    # --- AUTO-SKIP if data exists ---
+    # --- AUTO-SKIP if data exists ---
+    train_processed = os.path.join(Config.PROCESSED_DAT_DIR, "train")
+    val_processed = os.path.join(Config.PROCESSED_DAT_DIR, "val")
+    tokenizer_exists = os.path.exists(Config.TOKENIZER_PATH)
+    
+    has_train_data = os.path.exists(train_processed) and len(glob.glob(f"{train_processed}/*.pt")) > 0
+    
+    if tokenizer_exists and has_train_data:
+        logger.info(f"FOUND EXISTING DATA in {train_processed}")
+        logger.info("Skipping Preprocessing & Tokenizer Training...")
+        return
+
+    # Train Tokenizer first
     train_tokenizer()
     tokenizer = BertTokenizerFast.from_pretrained(Config.TOKENIZER_PATH)
     normalizer = AssemblyNormalizer()
-    
-    _process_file_list(glob.glob(f"{Config.TRAIN_DIR}/*.txt"), tokenizer, normalizer, "train")
-    _process_file_list(glob.glob(f"{Config.VAL_DIR}/*.txt"), tokenizer, normalizer, "val")
+
+    _process_file_list(glob.glob(f"{Config.TRAIN_DIR}/*.txt"), tokenizer, normalizer, "train", save_root=Config.PROCESSED_DAT_DIR)
+    _process_file_list(glob.glob(f"{Config.VAL_DIR}/*.txt"), tokenizer, normalizer, "val", save_root=Config.PROCESSED_DAT_DIR)
     logger.info("=== PREPROCESSING DONE ===")

@@ -9,18 +9,14 @@ from src.preprocess import _process_file_list
 from src.model import JTransBERT
 from src.dataset import BinaryDataset 
 
-# ==========================================
-# KONFIGURATION
-# ==========================================
-MY_TOKENIZER_PATH = f"./results/MLM_JTRANS_FINAL_FULL_TEST_DEBUG/tokenizer"
+
+MY_TOKENIZER_PATH = f"./results/MLM_01_TEST/tokenizer"
 Config.TRAIN_DIR = f"./data/new_raw_data/val"
 
-# Optional: Spezifische Datei
-MANUAL_FILE_PATH = "./data/new_raw_data/val/x64-clang-9-O2_curl.asm.txt" 
+MANUAL_FILE_PATH = "./data/new_raw_data/val/x64-clang-3.5-O0_ncat.asm.txt" 
+TARGET_FUNC_NAME = "pcap_set_datalink" 
 
-# Optional: Spezifische Funktion
-TARGET_FUNC_NAME = "encoder_7bit_read" 
-# ==========================================
+
 
 logger = setup_logger("VerifyRealData")
 TEST_DIR = "test_real_verification"
@@ -80,6 +76,7 @@ def run_real_check():
     print(f"{'='*60}")
     
     Config.OUTPUT_DIR = TEST_DIR
+    Config.PROCESSED_DAT_DIR = f"{TEST_DIR}/processed"
     Config.MIN_FUNC_TOKENS = 0 
     
     try:
@@ -161,31 +158,23 @@ def run_real_check():
         model = JTransBERT(Config, tokenizer)
         embeddings = model.bert_mlm.bert.embeddings
         
-        # Wichtig: Training Mode aktivieren, damit Gradienten fließen
         model.train()
         model.zero_grad()
         
-        # Test Token erstellen
         jump_token_str = f"[JUMP_{jump_target_idx}]"
         
         if jump_token_str in tokenizer.get_vocab():
             jump_token_id = tokenizer.convert_tokens_to_ids(jump_token_str)
             test_input = torch.tensor([[jump_token_id]]) # [1, 1]
             
-            # Forward Pass nur durch die Embeddings
             print(f"-> Schicke {jump_token_str} durch die Embeddings...")
             output = embeddings(input_ids=test_input)
             
-            # Dummy Loss berechnen (Summe aller Outputs)
             loss = output.sum()
             
-            # Backward Pass (Berechne Gradienten)
             print("-> Führe Backpropagation aus...")
             loss.backward()
             
-            # HIER IST DER BEWEIS:
-            # Wir schauen uns die Gradienten der Position-Embeddings an.
-            # Wenn Embedding-Tying funktioniert, muss der Gradient für Position 'jump_target_idx' != 0 sein.
             
             pos_embed_grad = embeddings.position_embeddings.weight.grad
             target_grad = pos_embed_grad[jump_target_idx]
@@ -200,7 +189,6 @@ def run_real_check():
             else:
                 print("[FAIL] Gradient ist 0. Das Tying ist nicht aktiv.")
                 
-            # Optional: Prüfen ob Word Embedding Gradient 0 ist (sollte so sein, da überschrieben)
             word_embed_grad = embeddings.word_embeddings.weight.grad
             if word_embed_grad is not None:
                 word_grad_sum = torch.sum(torch.abs(word_embed_grad[jump_token_id])).item()

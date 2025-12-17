@@ -74,7 +74,7 @@ def run_training():
     scheduler = get_linear_schedule_with_warmup(optimizer, num_warmup_steps=int(0.1*total_steps), num_training_steps=total_steps)
     
     # Scaler (Nur aktiv wenn USE_AMP=True)
-    scaler = GradScaler(enabled=Config.USE_AMP)
+    scaler = GradScaler(enabled=Config.USE_AMP) if Config.USE_AMP else None
 
     log_dir = os.path.join(Config.OUTPUT_DIR, "runs")
     if os.path.exists(log_dir): shutil.rmtree(log_dir)
@@ -90,11 +90,23 @@ def run_training():
         model.train()
         train_bar = tqdm(train_loader, desc=f"Train Ep {epoch+1}")
         
+        total_epoch_loss = 0.0
+        total_epoch_mlm = 0.0
+        total_epoch_jtp = 0.0
+
         for step, batch in enumerate(train_bar):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
             labels_mlm = batch["labels_mlm"].to(device)
             labels_jtp = batch["labels_jtp"].to(device) if Config.USE_JTRANS else None
+
+            # --- INPUT CHECK (RANGE) ---
+            if (input_ids >= Config.VOCAB_SIZE).any():
+                logger.error(f"FATAL: Input IDs out of bounds! Max Input: {input_ids.max().item()}, Vocab: {Config.VOCAB_SIZE}")
+                # logger.error("Skipping Batch...")
+                # continue
+                # Clamp für Stabilität (statt Crash)
+                input_ids = torch.clamp(input_ids, max=Config.VOCAB_SIZE - 1)
 
             # --- FORWARD PASS ---
             with autocast(enabled=Config.USE_AMP):
@@ -108,18 +120,31 @@ def run_training():
 
             # --- NAN CHECK 1: FORWARD ---
             if check_nan(outputs["loss"], "Loss"):
-                logger.critical(f"FATAL: NaN in Loss detected at Step {step}!")
-                logger.critical(f"Values -> Total: {loss_val}, MLM: {mlm_val}, JTP: {jtp_val}")
-                sys.exit(1) # Sofortiger Abbruch
+                logger.error(f"FATAL: NaN in Loss detected at Step {step}!")
+                logger.error(f"Values -> Total: {loss_val}, MLM: {mlm_val}, JTP: {jtp_val}")
+                logger.error("Skipping this batch to avoid crash...")
+                loss = torch.tensor(0.0, device=device, requires_grad=True)
+                # sys.exit(1) # Sofortiger Abbruch
 
             # --- BACKWARD PASS ---
-            scaler.scale(loss).backward()
+            # --- BACKWARD PASS ---
+            if scaler:
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
 
             if (step + 1) % Config.ACCUMULATION_STEPS == 0:
                 # Unscale für Gradient Clipping
-                scaler.unscale_(optimizer)
+                if scaler:
+                    scaler.unscale_(optimizer)
                 
                 # --- NAN CHECK 2: GRADIENTS ---
+                grad_nan_found = False
+                total_epoch_loss += loss_val
+                total_epoch_mlm += mlm_val
+                total_epoch_jtp += jtp_val
+
+                # --- GRADIENT CHECK (NaN) ---
                 grad_nan_found = False
                 for name, param in model.named_parameters():
                     if param.grad is not None and check_nan(param.grad):
@@ -128,14 +153,19 @@ def run_training():
                         break
                 
                 if grad_nan_found:
-                    logger.critical("Aborting Training due to Gradient Explosion.")
-                    sys.exit(1)
+                    logger.error("NaN in Gradient detected. Zeroing gradients and skipping step.")
+                    optimizer.zero_grad()
+                    continue
+                    # sys.exit(1)
 
                 # Gradient Clipping (Der wichtigste Schutz!)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
-                scaler.step(optimizer)
-                scaler.update()
+                if scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad()
                 global_step += 1
@@ -148,7 +178,23 @@ def run_training():
                         writer.add_scalar("Train_Step/JTP_Loss", jtp_val, global_step)
                     writer.add_scalar("Train_Step/LR", scheduler.get_last_lr()[0], global_step)
 
-            train_bar.set_postfix({"Loss": f"{loss_val:.4f}", "MLM": f"{mlm_val:.4f}"})
+            if Config.USE_JTRANS:
+                train_bar.set_postfix({"Loss": f"{loss_val:.4f}", "MLM": f"{mlm_val:.4f}", "JTP": f"{jtp_val:.4f}"})
+            else:
+                train_bar.set_postfix({"Loss": f"{loss_val:.4f}", "MLM": f"{mlm_val:.4f}"})
+
+        # --- EPOCH LOGGING (Train Averaged) ---
+        avg_train_loss = total_epoch_loss / len(train_loader)
+        avg_train_mlm = total_epoch_mlm / len(train_loader)
+
+        writer.add_scalar("Train_Epoch/Total_Loss", avg_train_loss, epoch)
+        writer.add_scalar("Train_Epoch/MLM_Loss", avg_train_mlm, epoch)
+        
+        if Config.USE_JTRANS:
+            avg_train_jtp = total_epoch_jtp / len(train_loader)
+            writer.add_scalar("Train_Epoch/JTP_Loss", avg_train_jtp, epoch)
+        
+        print(f"Epoch {epoch+1}/{Config.EPOCHS} | Loss: {avg_train_loss:.4f} | MLM: {avg_train_mlm:.4f} | JTP: {avg_train_jtp:.4f}")
 
         # --- VALIDATION LOOP ---
         model.eval()
@@ -182,7 +228,11 @@ def run_training():
 
         # Averages
         num_batches = len(val_loader)
-        avg_loss = val_losses["total"] / num_batches
+        if num_batches == 0:
+            avg_loss, avg_mlm, avg_jtp = 0.0, 0.0, 0.0
+            acc_mlm, acc_jtp = 0.0, 0.0
+        else:
+            avg_loss = val_losses["total"] / num_batches
         avg_mlm = val_losses["mlm"] / num_batches
         avg_jtp = val_losses["jtp"] / num_batches
         

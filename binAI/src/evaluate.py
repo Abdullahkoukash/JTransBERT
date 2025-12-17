@@ -1,38 +1,22 @@
-# src/evaluate.py
 import torch
 import torch.nn.functional as F
-from transformers import BertTokenizerFast
-from .model import JTransBERT
-from .config import Config
-from .dataset import BinaryDataset
+from .inference import JTransInference
 
 
-def get_embedding(model, tokenizer, filepath, device):
-    ds = BinaryDataset([filepath], tokenizer, Config, use_jtrans=False)
-    item = ds[0]
-
-    input_ids = item["input_ids"].unsqueeze(0).to(device)
-    mask = item["attention_mask"].unsqueeze(0).to(device)
-
-    with torch.no_grad():
-        outputs = model.bert_mlm.bert(input_ids, attention_mask=mask)
-        embeddings = outputs.last_hidden_state.mean(dim=1)
-
-    return embeddings
-
-
-def evaluate_similarity(file1, file2, model_path=Config.MODEL_PATH):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
+def evaluate_similarity(file1, file2, model_path):
     print(f"Lade Modell aus {model_path}...")
-    model = JTransBERT.from_pretrained(model_path, Config, use_jtrans=False).to(device)
-    model.eval()
-
-    tokenizer = BertTokenizerFast.from_pretrained(model_path)
-
+    inference = JTransInference(model_path)
+    
     print(f"Berechne Embeddings...")
-    emb1 = get_embedding(model, tokenizer, file1, device)
-    emb2 = get_embedding(model, tokenizer, file2, device)
+    emb1 = inference.get_embedding(file1)
+    emb2 = inference.get_embedding(file2)
+    
+    if emb1 is None or emb2 is None:
+        print("Konnte Embeddings nicht berechnen (leere Dateien oder Preprocessing Fehler).")
+        return 0.0
+
+    emb1 = torch.tensor(emb1).unsqueeze(0)
+    emb2 = torch.tensor(emb2).unsqueeze(0)
 
     sim = F.cosine_similarity(emb1, emb2)
     print(f"Cosine Similarity: {sim.item():.4f}")
