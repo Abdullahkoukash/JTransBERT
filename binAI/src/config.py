@@ -1,5 +1,5 @@
 class Config:
-    USE_JTRANS = True 
+    USE_JTRANS = False 
 
     DATA_DIR = "../data/new_raw_data/"
 
@@ -20,7 +20,7 @@ class Config:
     NUM_LAYERS = 6
     NUM_HEADS = 12
     
-    BATCH_SIZE = 4
+    BATCH_SIZE = 8
     ACCUMULATION_STEPS = 16
     USE_AMP = False
 

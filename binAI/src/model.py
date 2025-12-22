@@ -114,7 +114,6 @@ class JTransBERT(nn.Module):
         self.bert_mlm = BertForMaskedLM(self.bert_config)
 
         if self.use_jtrans and tokenizer is not None:
-        if self.use_jtrans and tokenizer is not None:
             # New Mapping: Position Index -> Jump Token ID
             # Default to -1
             pos_to_jie_map = torch.full((config_obj.MAX_LEN,), -1, dtype=torch.long)
