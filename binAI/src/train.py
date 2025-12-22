@@ -35,6 +35,11 @@ def check_nan(tensor, name=""):
     return False
 
 def run_training():
+    if torch.cuda.is_available():
+        logger.info(f"CUDA is available: {torch.cuda.get_device_name(0)}")
+    else:
+        logger.warning("CUDA is NOT available. Running on CPU.")
+
     # 1. Pipeline & Tokenizer
     run_full_preprocessing()
     
@@ -77,13 +82,23 @@ def run_training():
 
     # 3. Model & Optimizer
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cpu":
+        logger.warning("WARNING: CUDA not available! Training on CPU will be extremely slow.")
+        logger.warning("Please check your PyTorch installation (torch.cuda.is_available()).")
+        # For H100 run, we probably want to stop here:
+        # sys.exit(1)
+    
     model = JTransBERT(Config, tokenizer=tokenizer).to(device)
     
     # H100 OPTIMIZATION: PyTorch 2.0 Compile
-    import platform
-    if int(torch.__version__.split(".")[0]) >= 2 and platform.system() != "Darwin": # Not on Mac
-        logger.info("Enabling torch.compile() for H100 Speedup...")
-        model = torch.compile(model)
+    # (Disabled for now due to 'inductor' errors with boolean indexing)
+    # import platform
+    # if int(torch.__version__.split(".")[0]) >= 2 and platform.system() != "Darwin": 
+    #     logger.info("Enabling torch.compile() for H100 Speedup...")
+    #     try:
+    #         model = torch.compile(model)
+    #     except Exception as e:
+    #         logger.warning(f"torch.compile failed: {e}. Continuing without compilation.")
     
     # Robust AdamW (eps=1e-6 prevents division by zero)
     optimizer = AdamW(model.parameters(), lr=Config.LEARNING_RATE, eps=1e-6)

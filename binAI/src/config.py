@@ -1,6 +1,6 @@
 class Config:
     USE_JTRANS = True 
-    ENABLE_MLM = False
+    ENABLE_MLM = True
 
     DATA_DIR = "../data/new_raw_data/"
 
@@ -8,7 +8,7 @@ class Config:
     VAL_DIR = f"{DATA_DIR}/val"
     TEST_DIR = f"{DATA_DIR}/test"
         
-    OUTPUT_DIR = "../results/MLM_01"
+    OUTPUT_DIR = "../results/JTP_01"
     PROCESSED_DAT_DIR = f"{OUTPUT_DIR}/processed"
     TOKENIZER_PATH = f"{OUTPUT_DIR}/tokenizer"
     MODEL_PATH = f"{OUTPUT_DIR}/bert_model"
