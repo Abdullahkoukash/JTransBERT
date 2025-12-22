@@ -1,5 +1,6 @@
 class Config:
-    USE_JTRANS = False 
+    USE_JTRANS = True 
+    ENABLE_MLM = False
 
     DATA_DIR = "../data/new_raw_data/"
 
@@ -20,9 +21,10 @@ class Config:
     NUM_LAYERS = 6
     NUM_HEADS = 12
     
-    BATCH_SIZE = 8
-    ACCUMULATION_STEPS = 16
-    USE_AMP = False
+    BATCH_SIZE = 256
+    ACCUMULATION_STEPS = 1
+    USE_AMP = True
+    NUM_WORKERS = 16
 
     EPOCHS = 50 
     LEARNING_RATE = 5e-6
@@ -32,7 +34,8 @@ class Config:
     
     MIN_FUNC_TOKENS = 16
 
-    DEBUG_DATA_RATIO = 1.0 
+    DEBUG_DATA_RATIO = 1.0
 
     NUM_JTP_CLASSES = MAX_LEN 
-    JTP_PROB = 0.5
+
+    JTP_PROB = 0.35

@@ -25,12 +25,14 @@ class JTransEmbeddings(BertEmbeddings):
         # 2. Standard Position Embeddings (Get base embeddings first)
         if position_ids is None:
             if input_ids is not None:
-                # Create the position ids from the input token ids. Any padded tokens remain padded.
+                # Create the position ids from the input token ids.
                 seq_length = input_ids.shape[1]
-                position_ids = self.create_position_ids_from_input_ids(input_ids, self.padding_idx, past_key_values_length)
+                position_ids = torch.arange(past_key_values_length, seq_length + past_key_values_length, dtype=torch.long, device=input_ids.device)
+                position_ids = position_ids.unsqueeze(0).expand(input_ids.shape[:2])
             else:
                 seq_length = inputs_embeds.shape[1]
-                position_ids = self.create_position_ids_from_inputs_embeds(inputs_embeds)
+                position_ids = torch.arange(past_key_values_length, seq_length + past_key_values_length, dtype=torch.long, device=inputs_embeds.device)
+                position_ids = position_ids.unsqueeze(0).expand(inputs_embeds.shape[:2])
 
             if hasattr(self, "position_ids") and self.position_ids is not None:
                  # Note: This is a hack because the original BertEmbeddings implementation can rely on self.position_ids 
@@ -95,6 +97,7 @@ class JTransBERT(nn.Module):
     def __init__(self, config_obj, tokenizer=None):
         super().__init__()
         self.use_jtrans = config_obj.USE_JTRANS
+        self.enable_mlm = getattr(config_obj, "ENABLE_MLM", True)
 
 
         real_vocab_size = config_obj.VOCAB_SIZE
@@ -150,7 +153,10 @@ class JTransBERT(nn.Module):
             output_hidden_states=True,
         )
 
-        loss = outputs.loss if outputs.loss is not None else torch.tensor(0.0, device=input_ids.device)
+        loss = torch.tensor(0.0, device=input_ids.device)
+        
+        if self.enable_mlm and outputs.loss is not None:
+            loss = outputs.loss
         device = input_ids.device
         jtp_loss = torch.tensor(0.0, device=device)
         jtp_logits = None
@@ -173,8 +179,8 @@ class JTransBERT(nn.Module):
                     jtp_loss = torch.tensor(0.0, device=device)
 
         return {
-            "loss": loss,
-            "mlm_loss": outputs.loss,
+            "loss": loss + jtp_loss,
+            "mlm_loss": outputs.loss if (self.enable_mlm and outputs.loss is not None) else torch.tensor(0.0, device=device),
             "jtp_loss": jtp_loss,
             "mlm_logits": outputs.logits,
             "jtp_logits": jtp_logits,
@@ -186,7 +192,7 @@ class JTransBERT(nn.Module):
         bert_loaded = BertForMaskedLM.from_pretrained(path)
         
         if bert_loaded.config.vocab_size != model.bert_config.vocab_size:
-            print(f"WARNUNG: Loaded Model Vocab ({bert_loaded.config.vocab_size}) != Config ({model.bert_config.vocab_size}).")
+            print(f"WARNING: Loaded Model Vocab ({bert_loaded.config.vocab_size}) != Config ({model.bert_config.vocab_size}).")
         
         model.bert_mlm.load_state_dict(bert_loaded.state_dict(), strict=False)
 

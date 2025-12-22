@@ -14,13 +14,13 @@ CHUNK_SIZE = 10000
 
 def train_tokenizer():
     if os.path.exists(Config.TOKENIZER_PATH):
-        logger.warning(f"Lösche alten Tokenizer in {Config.TOKENIZER_PATH}...")
+        logger.warning(f"Deleting old tokenizer at {Config.TOKENIZER_PATH}...")
         shutil.rmtree(Config.TOKENIZER_PATH)
 
-    logger.info("Erstelle Trainings-Korpus...")
+    logger.info("Building Training Corpus...")
     files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")
     if not files:
-        raise ValueError(f"Keine Trainingsdaten in {Config.TRAIN_DIR} gefunden!")
+        raise ValueError(f"No training data found in {Config.TRAIN_DIR}!")
 
     num_classes = getattr(Config, "NUM_JTP_CLASSES", Config.MAX_LEN)
     normalizer = AssemblyNormalizer(num_jump_classes=num_classes)
@@ -39,7 +39,7 @@ def train_tokenizer():
                                 f.write(clean + "\n")
                 except: continue
 
-        logger.info("Trainiere WordPiece Tokenizer...")
+        logger.info("Training WordPiece Tokenizer...")
         tokenizer = BertWordPieceTokenizer(clean_text=True, lowercase=True)
         tokenizer.train(
             files=[corpus_file],
@@ -79,13 +79,13 @@ def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
 
     min_func_len = getattr(Config, "MIN_FUNC_TOKENS", 20)
 
-    # --- PERFORMANCE OPTIMIERUNG ---
+    # --- PERFORMANCE OPTIMIZATION ---
     vocab_dict = tokenizer.get_vocab()
     cls_id = tokenizer.cls_token_id
     sep_id = tokenizer.sep_token_id
     pad_id = tokenizer.pad_token_id
     
-    # Fallback ID für [CONST] cachen
+    # Cache fallback ID for [CONST]
     const_token_str = normalizer.TOK_CONST
     const_id = vocab_dict.get(const_token_str, tokenizer.unk_token_id)
 
@@ -174,7 +174,7 @@ def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
                             val = int(tok, 16) if "0x" in tok.lower() else int(tok)
                             
                             # --- STRICT PAPER LOGIC START ---
-                            # Wir prüfen strikt, ob wir ein gültiges JUMP-Token generieren können.
+                            # We strictly check if we can generate a valid JUMP token.
                             if is_jump_instr and (val in addr_to_instr):
                                 target_obj = addr_to_instr[val]
                                 t_idx = target_obj["token_start_idx"]
@@ -182,21 +182,21 @@ def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
                                 if t_idx != -1 and t_idx < Config.MAX_LEN:
                                     jump_token_str = f"[JUMP_{t_idx}]"
                                     
-                                    # CHECK: Existiert das Token wirklich?
+                                    # CHECK: Does the token really exist?
                                     if jump_token_str in vocab_dict:
                                         ftok_id = [vocab_dict[jump_token_str]]
-                                        is_target = True  # NUR HIER IST ES EIN TARGET!
+                                        is_target = True  # ONLY HERE IT'S A TARGET!
                                         tgt_idx = t_idx
                                     else:
-                                        # Fallback auf CONST -> KEIN TARGET
+                                        # Fallback to CONST -> NO TARGET
                                         ftok_id = [const_id]
                                         is_target = False
                                 else:
-                                    # Out of bounds -> CONST -> KEIN TARGET
+                                    # Out of bounds -> CONST -> NO TARGET
                                     ftok_id = [const_id]
                                     is_target = False
                             else:
-                                # Kein Sprungbefehl -> CONST -> KEIN TARGET
+                                # Not a jump instruction -> CONST -> NO TARGET
                                 ftok_id = [const_id]
                                 is_target = False
                             # --- STRICT PAPER LOGIC END ---
@@ -217,7 +217,7 @@ def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
                     
                     final_labels_jtp.extend(lbls)
 
-            # FILTER: Mindestlänge
+            # FILTER: Minimum Length
             if len(final_tokens) < min_func_len:
                 continue
 
@@ -248,9 +248,8 @@ def _process_file_list(files, tokenizer, normalizer, mode, save_root=None):
         torch.save(data_buffer, os.path.join(save_dir, f"chunk_{chunk_counter}.pt"))
 
 def run_full_preprocessing():
-    logger.info(f"=== START JTRANS PREPROCESSING (STRICT JTP LOGIC) ===")
+    logger.info(f"=== START PREPROCESSING ===")
     
-    # --- AUTO-SKIP if data exists ---
     # --- AUTO-SKIP if data exists ---
     train_processed = os.path.join(Config.PROCESSED_DAT_DIR, "train")
     val_processed = os.path.join(Config.PROCESSED_DAT_DIR, "val")

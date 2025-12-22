@@ -23,16 +23,16 @@ def extract_label_from_filename(filename):
 
 
 def calculate_metrics(model_path):
-    print(f"--- Starte Evaluation mit Modell: {model_path} ---")
+    print(f"--- Starting Evaluation with Model: {model_path} ---")
 
     inference = JTransInference(model_path)
     
     test_files = glob.glob(f"{Config.DATA_DIR}/test/*.txt")[:]
     if not test_files:
-        print("Keine Test-Dateien gefunden!")
+        print("No test files found!")
         return
 
-    print(f"Berechne Embeddings für {len(test_files)} Dateien...")
+    print(f"Calculating Embeddings for {len(test_files)} files...")
 
     embeddings = []
     labels = []
@@ -45,13 +45,13 @@ def calculate_metrics(model_path):
 
     embeddings = np.array(embeddings)
     if len(embeddings) == 0:
-        print("Keine Embeddings generiert.")
+        print("No embeddings generated.")
         return
 
-    print("Berechne Similarity Matrix...")
+    print("Calculating Similarity Matrix...")
     sim_matrix = cosine_similarity(embeddings)
 
-    print("Berechne Precision, MRR, nDCG...")
+    print("Calculating Precision, MRR, nDCG...")
 
     map_k = {k: [] for k in K_VALUES}
     mrr_list = []
@@ -111,7 +111,7 @@ def calculate_metrics(model_path):
 
     csv_filename = "evaluation_results.csv"
     csv_path = os.path.join(model_path, csv_filename)
-    print(f"Schreibe Ergebnisse in: {csv_path}")
+    print(f"Writing results to: {csv_path}")
 
     header = ["Model_Path", "Precision@1", "Precision@5", "Precision@10", "MRR", "nDCG@10"]
     row = [model_path, avg_p1, avg_p5, avg_p10, avg_mrr, avg_ndcg]
@@ -121,9 +121,9 @@ def calculate_metrics(model_path):
             writer = csv.writer(f)
             writer.writerow(header)
             writer.writerow(row)
-        print("CSV Datei erfolgreich gespeichert.")
+        print("CSV file successfully saved.")
     except Exception as e:
-        print(f"Fehler beim Speichern der CSV: {e}")
+        print(f"Error saving CSV: {e}")
 
 
 # if __name__ == "__main__":

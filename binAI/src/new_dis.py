@@ -25,7 +25,7 @@ logging.getLogger("cle").setLevel(logging.ERROR)
 
 def resolve_path(path_from_list):
     """
-    Findet den echten Pfad zur Datei, egal was in der Textdatei steht.
+    Finds the real path to the file, regardless of what's in the text file.
     """
     clean_path = path_from_list.strip()
 
@@ -42,7 +42,7 @@ def resolve_path(path_from_list):
 
 
 def is_elf_binary(filepath):
-    """Prüft auf ELF Magic Bytes (filtert Shell-Skripte/Textdateien)"""
+    """Checks for ELF Magic Bytes (filters shell scripts/text files)"""
     try:
         if os.path.isdir(filepath):
             return False
@@ -57,12 +57,12 @@ def process_file_list(list_file, split_name):
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n{'=' * 60}")
-    print(f"[*] Starte Split: {split_name.upper()}")
-    print(f"[*] Lesen von: {list_file}")
+    print(f"[*] Starting Split: {split_name.upper()}")
+    print(f"[*] Reading from: {list_file}")
     print(f"{'=' * 60}")
 
     if not os.path.exists(list_file):
-        print(f"[FEHLER] Liste nicht gefunden: {list_file}")
+        print(f"[ERROR] List not found: {list_file}")
         return
 
     with open(list_file, "r") as f:
@@ -119,22 +119,22 @@ def process_file_list(list_file, split_name):
                         except Exception:
                             continue
 
-                    # FOOTER schreiben
+                    # Write FOOTER
                     out_f.write("### ENDFUNC\n\n")
 
             count_ok += 1
 
         except Exception as e:
-            print(f"\n[FEHLER] bei {filename}: {e}")
+            print(f"\n[ERROR] at {filename}: {e}")
             if os.path.exists(output_txt):
                 os.remove(output_txt)
 
         if (i + 1) % 50 == 0:
             print(
-                f"Progress {split_name}: {i + 1}/{len(raw_paths)} | OK: {count_ok} | Skripte skipped: {count_skip}"
+                f"Progress {split_name}: {i + 1}/{len(raw_paths)} | OK: {count_ok} | Scripts skipped: {count_skip}"
             )
 
-    print(f"--- FERTIG {split_name} ---")
+    print(f"--- FINISHED {split_name} ---")
     print(f"Total Processed/Existing: {count_ok}")
     print(f"Skipped (Not ELF): {count_skip}")
     print(f"Missing Files: {count_miss}")
@@ -142,8 +142,8 @@ def process_file_list(list_file, split_name):
 
 if __name__ == "__main__":
     if not os.path.exists(ECHTER_PFAD_ZU_DATASET):
-        print(f"WARNUNG: Dataset-Pfad existiert nicht: {ECHTER_PFAD_ZU_DATASET}")
-        print("Bitte Variable ECHTER_PFAD_ZU_DATASET oben im Skript anpassen!")
+        print(f"WARNING: Dataset path does not exist: {ECHTER_PFAD_ZU_DATASET}")
+        print("Please adjust ECHTER_PFAD_ZU_DATASET variable at the top of the script!")
         sys.exit(1)
 
     for split_name, list_file_path in SPLIT_FILES.items():

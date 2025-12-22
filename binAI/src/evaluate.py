@@ -4,15 +4,15 @@ from .inference import JTransInference
 
 
 def evaluate_similarity(file1, file2, model_path):
-    print(f"Lade Modell aus {model_path}...")
+    print(f"Loading Model from {model_path}...")
     inference = JTransInference(model_path)
     
-    print(f"Berechne Embeddings...")
+    print(f"Calculating Embeddings...")
     emb1 = inference.get_embedding(file1)
     emb2 = inference.get_embedding(file2)
     
     if emb1 is None or emb2 is None:
-        print("Konnte Embeddings nicht berechnen (leere Dateien oder Preprocessing Fehler).")
+        print("Could not calculate embeddings (empty files or preprocessing error).")
         return 0.0
 
     emb1 = torch.tensor(emb1).unsqueeze(0)

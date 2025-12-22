@@ -46,7 +46,7 @@ class AssemblyNormalizer:
         self.TOK_STR = "[STR]"
         self.TOK_FUNC = "[FUNC]"
 
-        # Jumps auch groß: [JUMP_0], [JUMP_1]...
+        # Jumps also uppercase: [JUMP_0], [JUMP_1]...
         self.JUMP_TOKENS = [f"[JUMP_{i}]" for i in range(num_jump_classes)]
 
         self.ALL_SPECIAL_TOKENS = [
@@ -64,7 +64,7 @@ class AssemblyNormalizer:
     def _clean_basics(self, text):
         text = text.lower()
 
-        # Bsp: "mov rax, [rbx]" -> "mov rax  rbx "
+        # Ex: "mov rax, [rbx]" -> "mov rax  rbx "
         text = text.replace("[", " ").replace("]", " ")
 
         for char in [",", "+", "*", ":", "(", ")"]:
@@ -73,7 +73,7 @@ class AssemblyNormalizer:
 
     def normalize_for_tokenizer_training(self, text):
         text = self._clean_basics(text)
-        # Hex und Zahlen -> [CONST]
+        # Hex and Numbers -> [CONST]
         text = re.sub(r"-?0x[0-9a-f]+", self.TOK_CONST, text)
         text = re.sub(r"\b\d+\b", self.TOK_CONST, text)
         return text

@@ -16,38 +16,26 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # 1. TRAIN Command
-    train_parser = subparsers.add_parser("train", help="Startet das Pretraining")
-    train_parser.add_argument(
-        "--use_jtrans",
-        action="store_true",
-        help="Aktiviert JTrans (Jump Target Prediction)",
-    )
+    train_parser = subparsers.add_parser("train", help="Start pretraining")
 
     # 2. EVAL Command (Single Pair)
     eval_parser = subparsers.add_parser(
-        "sim", help="Berechnet Similarity zwischen 2 Dateien"
+        "sim", help="Calculates similarity between 2 files"
     )
     eval_parser.add_argument("file1", type=str)
     eval_parser.add_argument("file2", type=str)
     eval_parser.add_argument("--model", type=str, default="./output/bert_model")
-    eval_parser.add_argument("--use_jtrans", action="store_true")
 
     metrics_parser = subparsers.add_parser(
-        "metrics", help="Berechnet Precision, MRR, nDCG"
+        "metrics", help="Calculates Precision, MRR, nDCG"
     )
     metrics_parser.add_argument("--model", type=str, default="./output/bert_model")
-    metrics_parser.add_argument(
-        "--use_jtrans",
-        action="store_true",
-        help="Setzen, falls Checkpoint JTrans nutzt",
-    )
 
     args = parser.parse_args()
 
-    Config.USE_JTRANS = getattr(args, "use_jtrans", False)
-
     if args.command == "train":
-        print(f"Modus: Training | JTrans: {Config.USE_JTRANS}")
+        mlm_status = "ENABLED" if getattr(Config, "ENABLE_MLM", True) else "DISABLED (JTP ONLY)"
+        print(f"Mode: Training | JTrans: {Config.USE_JTRANS} | MLM: {mlm_status}")
 
         try:
             os.makedirs(Config.OUTPUT_DIR, exist_ok=True)
@@ -58,10 +46,10 @@ def main():
             dst_config_path = os.path.join(Config.OUTPUT_DIR, "train_config.py")
 
             shutil.copy(src_config_path, dst_config_path)
-            print(f"-> Konfiguration gesichert unter: {dst_config_path}")
+            print(f"-> Configuration saved to: {dst_config_path}")
 
         except Exception as e:
-            print(f"WARNUNG: Konnte config.py nicht sichern: {e}")
+            print(f"WARNING: Could not save config.py: {e}")
 
         run_training()
 
@@ -69,7 +57,7 @@ def main():
         evaluate_similarity(args.file1, args.file2, args.model)
 
     elif args.command == "metrics":
-        print(f"Modus: Metrics Evaluation | JTrans-Architektur: {Config.USE_JTRANS}")
+        print(f"Mode: Metrics Evaluation | JTrans Architecture: {Config.USE_JTRANS}")
         calculate_metrics(args.model)
 
 

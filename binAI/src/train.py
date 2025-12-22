@@ -18,7 +18,7 @@ from .preprocess import run_full_preprocessing
 
 logger = setup_logger("Train")
 
-# Aktiviert Anomaly Detection (Zeigt genau die Zeile, die NaN verursacht)
+# Activates Anomaly Detection (Shows exact line causing NaN)
 torch.autograd.set_detect_anomaly(True)
 
 def calculate_accuracy(logits, labels):
@@ -29,7 +29,7 @@ def calculate_accuracy(logits, labels):
     return (predictions[mask] == labels[mask]).float().mean().item()
 
 def check_nan(tensor, name=""):
-    """Hilfsfunktion: Prüft Tensor auf NaN/Inf"""
+    """Helper function: Checks Tensor for NaN/Inf"""
     if torch.isnan(tensor).any() or torch.isinf(tensor).any():
         return True
     return False
@@ -42,38 +42,57 @@ def run_training():
     if not os.path.exists(tokenizer_path):
         tokenizer_path = "./results/MLM_JTRANS_FINAL_FULL_TEST_DEBUG/tokenizer"
         
-    logger.info(f"Lade Tokenizer: {tokenizer_path}")
+    logger.info(f"Loading Tokenizer: {tokenizer_path}")
     tokenizer = BertTokenizerFast.from_pretrained(tokenizer_path)
     normalizer = AssemblyNormalizer()
     tokenizer.add_special_tokens({"additional_special_tokens": normalizer.ALL_SPECIAL_TOKENS})
     Config.VOCAB_SIZE = len(tokenizer)
 
     # 2. Dataset
-    logger.info("Lade Datasets...")
+    logger.info("Loading Datasets...")
     train_ds = BinaryDataset(tokenizer, Config, deterministic=False, mode="train")
     val_ds = BinaryDataset(tokenizer, Config, deterministic=True, mode="val")
 
     # Debug Subset Logic
     if Config.DEBUG_DATA_RATIO < 1.0:
-        logger.info(f"DEBUG: Nutze {Config.DEBUG_DATA_RATIO*100}% der Daten")
+        logger.info(f"DEBUG: Using {Config.DEBUG_DATA_RATIO*100}% of data")
         train_ds = Subset(train_ds, range(int(len(train_ds) * Config.DEBUG_DATA_RATIO)))
         val_ds = Subset(val_ds, range(int(len(val_ds) * Config.DEBUG_DATA_RATIO)))
 
-    train_loader = DataLoader(train_ds, batch_size=Config.BATCH_SIZE, shuffle=True, num_workers=4, pin_memory=True)
-    val_loader = DataLoader(val_ds, batch_size=Config.BATCH_SIZE, shuffle=False, num_workers=4, pin_memory=True)
+    train_loader = DataLoader(
+        train_ds, 
+        batch_size=Config.BATCH_SIZE, 
+        shuffle=True, 
+        num_workers=getattr(Config, "NUM_WORKERS", 4), 
+        pin_memory=True,
+        persistent_workers=True # Speedup for short epochs
+    )
+    val_loader = DataLoader(
+        val_ds, 
+        batch_size=Config.BATCH_SIZE, 
+        shuffle=False, 
+        num_workers=getattr(Config, "NUM_WORKERS", 4), 
+        pin_memory=True
+    )
 
     # 3. Model & Optimizer
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = JTransBERT(Config, tokenizer=tokenizer).to(device)
     
-    # Robuster AdamW (eps=1e-6 verhindert Division durch Null)
+    # H100 OPTIMIZATION: PyTorch 2.0 Compile
+    import platform
+    if int(torch.__version__.split(".")[0]) >= 2 and platform.system() != "Darwin": # Not on Mac
+        logger.info("Enabling torch.compile() for H100 Speedup...")
+        model = torch.compile(model)
+    
+    # Robust AdamW (eps=1e-6 prevents division by zero)
     optimizer = AdamW(model.parameters(), lr=Config.LEARNING_RATE, eps=1e-6)
     
     # Scheduler
     total_steps = len(train_loader) * Config.EPOCHS // Config.ACCUMULATION_STEPS
     scheduler = get_linear_schedule_with_warmup(optimizer, num_warmup_steps=int(0.1*total_steps), num_training_steps=total_steps)
     
-    # Scaler (Nur aktiv wenn USE_AMP=True)
+    # Scaler (Only active if USE_AMP=True)
     scaler = GradScaler(enabled=Config.USE_AMP) if Config.USE_AMP else None
 
     log_dir = os.path.join(Config.OUTPUT_DIR, "runs")
@@ -105,7 +124,7 @@ def run_training():
                 logger.error(f"FATAL: Input IDs out of bounds! Max Input: {input_ids.max().item()}, Vocab: {Config.VOCAB_SIZE}")
                 # logger.error("Skipping Batch...")
                 # continue
-                # Clamp für Stabilität (statt Crash)
+                # Clamp for stability (instead of crash)
                 input_ids = torch.clamp(input_ids, max=Config.VOCAB_SIZE - 1)
 
             # --- FORWARD PASS ---
@@ -113,7 +132,7 @@ def run_training():
                 outputs = model(input_ids, attention_mask, labels_mlm, labels_jtp)
                 loss = outputs["loss"] / Config.ACCUMULATION_STEPS
                 
-                # Metrics extrahieren
+                # Extract metrics
                 loss_val = outputs["loss"].item()
                 mlm_val = outputs["mlm_loss"].item() if outputs["mlm_loss"] is not None else 0.0
                 jtp_val = outputs["jtp_loss"].item() if outputs["jtp_loss"] is not None else 0.0
@@ -134,7 +153,7 @@ def run_training():
                 loss.backward()
 
             if (step + 1) % Config.ACCUMULATION_STEPS == 0:
-                # Unscale für Gradient Clipping
+                # Unscale for Gradient Clipping
                 if scaler:
                     scaler.unscale_(optimizer)
                 
@@ -158,7 +177,7 @@ def run_training():
                     continue
                     # sys.exit(1)
 
-                # Gradient Clipping (Der wichtigste Schutz!)
+                # Gradient Clipping (The most important protection!)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
                 if scaler:
@@ -193,6 +212,8 @@ def run_training():
         if Config.USE_JTRANS:
             avg_train_jtp = total_epoch_jtp / len(train_loader)
             writer.add_scalar("Train_Epoch/JTP_Loss", avg_train_jtp, epoch)
+        else:
+            avg_train_jtp = 0.0
         
         print(f"Epoch {epoch+1}/{Config.EPOCHS} | Loss: {avg_train_loss:.4f} | MLM: {avg_train_mlm:.4f} | JTP: {avg_train_jtp:.4f}")
 

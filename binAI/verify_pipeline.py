@@ -9,14 +9,12 @@ from src.preprocess import _process_file_list
 from src.model import JTransBERT
 from src.dataset import BinaryDataset 
 
-
 MY_TOKENIZER_PATH = f"./results/MLM_01_TEST/tokenizer"
 Config.TRAIN_DIR = f"./data/new_raw_data/val"
 
 MANUAL_FILE_PATH = "./data/new_raw_data/val/x64-clang-3.5-O0_ncat.asm.txt" 
-TARGET_FUNC_NAME = "pcap_set_datalink" 
 
-
+TARGET_FUNC_NAME = "pcap_set_datalink" # "pcap_set_datalink" or None for random selection 
 
 logger = setup_logger("VerifyRealData")
 TEST_DIR = "test_real_verification"
@@ -28,10 +26,10 @@ def get_real_file():
         return MANUAL_FILE_PATH
     files = glob.glob(f"{Config.TRAIN_DIR}/*.txt")
     if files: return files[0] 
-    raise FileNotFoundError(f"Keine .txt Dateien in {Config.TRAIN_DIR} gefunden!")
+    raise FileNotFoundError(f"No .txt files found in {Config.TRAIN_DIR}!")
 
 def extract_specific_function(file_path, func_name):
-    print(f"-> Suche nach Funktion '{func_name}' in {os.path.basename(file_path)}...")
+    print(f"-> Searching for function '{func_name}' in {os.path.basename(file_path)}...")
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         lines = f.readlines()
     filtered_lines = []
@@ -51,20 +49,20 @@ def extract_specific_function(file_path, func_name):
         elif in_func:
             filtered_lines.append(line)
     if not found:
-        print(f"WARNUNG: Funktion '{func_name}' nicht gefunden! Verarbeite ganze Datei.")
+        print(f"WARNING: Function '{func_name}' not found! Processing entire file.")
         return file_path
     temp_path = f"{TEST_DIR}/single_func_target.txt"
     with open(temp_path, 'w') as f:
         f.writelines(filtered_lines)
-    print(f"-> Funktion isoliert in {temp_path}")
+    print(f"-> Function isolated in {temp_path}")
     return temp_path
 
 def load_custom_tokenizer(path):
-    print(f"-> Lade Tokenizer: {path}")
+    print(f"-> Loading Tokenizer: {path}")
     try:
         tokenizer = BertTokenizerFast.from_pretrained(path)
     except Exception as e:
-        print(f"FEHLER: Tokenizer nicht ladbar.\n{e}")
+        print(f"ERROR: Could not load Tokenizer.\n{e}")
         exit(1)
     normalizer = AssemblyNormalizer()
     tokenizer.add_special_tokens({"additional_special_tokens": normalizer.ALL_SPECIAL_TOKENS})
@@ -72,7 +70,7 @@ def load_custom_tokenizer(path):
 
 def run_real_check():
     print(f"\n{'='*60}")
-    print("SCHRITT 0: Setup & Filter")
+    print("STEP 0: Setup & Filter")
     print(f"{'='*60}")
     
     Config.OUTPUT_DIR = TEST_DIR
@@ -98,33 +96,50 @@ def run_real_check():
     print(f"{'='*60}")
     
     _process_file_list([target_file], tokenizer, normalizer, "train")
+
+    # Extract function names for mapping
+    func_names = []
+    with open(target_file, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if line.startswith("### FUNC:"):
+                func_names.append(line.strip().replace("### FUNC:", "").strip())
     
     chunk_path = f"{Config.OUTPUT_DIR}/processed/train/chunk_0.pt"
     if not os.path.exists(chunk_path):
-        print("Keine Daten generiert.")
+        print("No data generated.")
         return
 
     ds = BinaryDataset(tokenizer, Config, mode="train", deterministic=True)
-    if len(ds) == 0:
-        print("Dataset leer.")
-        return
-        
     target_item = ds[0]
+    display_name_from_idx = None
+    
     if not TARGET_FUNC_NAME:
+        candidates = []
         for i in range(len(ds)):
             item = ds[i]
             if (item["labels_jtp"] != -100).any():
-                target_item = item
-                break
+                candidates.append((i, item))
+        
+        if candidates:
+            import random
+            selected_idx, target_item = random.choice(candidates)
+            print(f"-> Randomly selected function from {len(candidates)} candidates with Jumps.")
+            
+            # Try to map index to name
+            if selected_idx < len(func_names):
+                display_name_from_idx = func_names[selected_idx]
+        else:
+            print("No function with jumps found in this file.")
+            return
 
     input_ids = target_item["input_ids"]
     labels_mlm = target_item["labels_mlm"]
     labels_jtp = target_item["labels_jtp"]
     tokens = tokenizer.convert_ids_to_tokens(input_ids)
     
-    display_name = TARGET_FUNC_NAME if TARGET_FUNC_NAME else "Auto-Selected Function"
-    print(f"\n>>> VISUALISIERUNG: {display_name} <<<")
-    print(f"Länge: {len(tokens)} Tokens")
+    display_name = TARGET_FUNC_NAME if TARGET_FUNC_NAME else (display_name_from_idx if display_name_from_idx else "Auto-Selected Function")
+    print(f"\n>>> VISUALIZATION: {display_name} <<<")
+    print(f"Length: {len(tokens)} Tokens")
     print("-" * 105)
     print(f"{'IDX':<5} | {'INPUT':<20} | {'MLM TARGET':<20} | {'JTP TARGET':<20}")
     print("-" * 105)
@@ -142,11 +157,13 @@ def run_real_check():
         if in_tok == "[LOC]": 
             marker = "<-- JTP MASKED"
             jump_found = True
-            jump_target_idx = jtp_id.item()
+            # In verification (deterministic=True), the first valid jump we find is consistent
+            if jump_target_idx == -1:
+                jump_target_idx = jtp_id.item()
         elif in_tok == "[MASK]":
             marker = "<-- MLM MASKED"
         elif idx == jump_target_idx:
-            marker = "<-- JUMP ZIEL"
+            marker = "<-- JUMP TARGET"
 
         print(f"{idx:<5} | {in_tok:<20} | {mlm_str:<20} | {jtp_str:<20} {marker}")
 
@@ -161,43 +178,63 @@ def run_real_check():
         model.train()
         model.zero_grad()
         
+        # We test if the Jump Token 'jump_target_idx' (e.g., [JUMP_50]) correctly
+        # acts as the position embedding for position 'jump_target_idx'.
+        
         jump_token_str = f"[JUMP_{jump_target_idx}]"
         
         if jump_token_str in tokenizer.get_vocab():
             jump_token_id = tokenizer.convert_tokens_to_ids(jump_token_str)
             test_input = torch.tensor([[jump_token_id]]) # [1, 1]
             
-            print(f"-> Schicke {jump_token_str} durch die Embeddings...")
-            output = embeddings(input_ids=test_input)
+            print(f"-> Verifying Weight Tying for Position {jump_target_idx}")
+            print(f"-> This position should use the embedding of token {jump_token_str} (ID {jump_token_id})")
+            
+            # Create dummy input up to that length
+            seq_len = jump_target_idx + 5
+            if seq_len > Config.MAX_LEN: seq_len = Config.MAX_LEN
+            
+            dummy_input = torch.randint(0, Config.VOCAB_SIZE, (1, seq_len))
+            # IMPORTANT: We must ensure the model knows that at 'jump_target_idx', the Jump Token is 'jump_token_id'.
+            # In the real model, this is done via 'pos_to_jie_map'.
+            # JTransBERT init creates this map.
+            
+            output = model.bert_mlm.bert(input_ids=dummy_input).last_hidden_state
             
             loss = output.sum()
-            
-            print("-> Führe Backpropagation aus...")
+            print("-> Running Backpropagation...")
             loss.backward()
             
-            
+            # 1. Check Standard Position Embedding Gradient (Should be 0 for this position!)
             pos_embed_grad = embeddings.position_embeddings.weight.grad
-            target_grad = pos_embed_grad[jump_target_idx]
-            grad_sum = torch.sum(torch.abs(target_grad)).item()
+            target_pos_grad = pos_embed_grad[jump_target_idx]
+            pos_grad_sum = torch.sum(torch.abs(target_pos_grad)).item()
             
-            print(f"\nGradient Summe für Position {jump_target_idx}: {grad_sum:.8f}")
-            
-            if grad_sum > 0.0:
-                print(f"[OK] Embedding Tying ERFOLGREICH!")
-                print("     Das Modell leitet Gradienten vom Jump-Token direkt in die Positions-Matrix.")
-                print("     (Parameter Sharing ist physikalisch bewiesen)")
-            else:
-                print("[FAIL] Gradient ist 0. Das Tying ist nicht aktiv.")
-                
+            # 2. Check Word Embedding Gradient for the Jump Token (Should be > 0!)
             word_embed_grad = embeddings.word_embeddings.weight.grad
-            if word_embed_grad is not None:
-                word_grad_sum = torch.sum(torch.abs(word_embed_grad[jump_token_id])).item()
-                print(f"Gradient Summe für Word-Embedding (sollte ~0 sein): {word_grad_sum:.8f}")
+            jump_token_grad = word_embed_grad[jump_token_id]
+            word_grad_sum = torch.sum(torch.abs(jump_token_grad)).item()
+            
+            print(f"\nRESULTS:")
+            print(f"1. Gradient on Standard Position Embedding [{jump_target_idx}]: {pos_grad_sum:.8f}")
+            print(f"   (EXPECTED: 0.0, because it should be completely replaced)")
+            
+            print(f"2. Gradient on Word Embedding for {jump_token_str}: {word_grad_sum:.8f}")
+            print(f"   (EXPECTED: > 0.0, because this token's embedding IS the position encoding)")
+            
+            if pos_grad_sum == 0.0 and word_grad_sum > 0.0:
+                print(f"\n[SUCCESS] Weight Tying is ACTIVE and working correctly!")
+                print("          The model physically ignores the standard position vector")
+                print(f"          and uses the '{jump_token_str}' word vector instead.")
+            else:
+                print("\n[FAIL] Something is wrong.")
+                print("       - Maybe JTrans is disabled?")
+                print("       - Maybe the mapping is incorrect?")
             
         else:
-            print(f"[WARN] {jump_token_str} nicht im Tokenizer.")
+            print(f"[WARN] {jump_token_str} not in Tokenizer.")
     else:
-        print("Kein Jump in dieser Funktion gefunden.")
+        print("No jump found in this function.")
 
 if __name__ == "__main__":
     run_real_check()
