@@ -2,12 +2,13 @@ class Config:
     USE_JTRANS = True 
 
     DATA_DIR = "../data/new_raw_data/"
-    PROCESSED_DAT_DIR = f"{DATA_DIR}/processed"
+
     TRAIN_DIR = f"{DATA_DIR}/train"
     VAL_DIR = f"{DATA_DIR}/val"
     TEST_DIR = f"{DATA_DIR}/test"
         
     OUTPUT_DIR = "../results/MLM_01"
+    PROCESSED_DAT_DIR = f"{OUTPUT_DIR}/processed"
     TOKENIZER_PATH = f"{OUTPUT_DIR}/tokenizer"
     MODEL_PATH = f"{OUTPUT_DIR}/bert_model"
 

@@ -5,10 +5,10 @@ from transformers.models.bert.modeling_bert import BertEmbeddings
 import os
 
 class JTransEmbeddings(BertEmbeddings):
-    def __init__(self, config, jump_map_tensor):
+    def __init__(self, config, pos_to_jie_map_tensor):
         super().__init__(config)
-        # jump_map_tensor: Mapping TokenID -> TargetPos (oder -1)
-        self.register_buffer("jump_map", jump_map_tensor)
+        # pos_to_jie_map_tensor: Mapping Position -> Jump Token ID (or -1)
+        self.register_buffer("pos_to_jie_map", pos_to_jie_map_tensor)
 
     def forward(
         self,
@@ -18,26 +18,78 @@ class JTransEmbeddings(BertEmbeddings):
         inputs_embeds=None,
         past_key_values_length=0,
     ):
+        # 1. Standard Word Embeddings
         if inputs_embeds is None:
             inputs_embeds = self.word_embeddings(input_ids)
-
-
-        target_positions = self.jump_map[input_ids]
-        jump_mask = target_positions != -1
         
-        if jump_mask.any():
+        # 2. Standard Position Embeddings (Get base embeddings first)
+        if position_ids is None:
+            if input_ids is not None:
+                # Create the position ids from the input token ids. Any padded tokens remain padded.
+                seq_length = input_ids.shape[1]
+                position_ids = self.create_position_ids_from_input_ids(input_ids, self.padding_idx, past_key_values_length)
+            else:
+                seq_length = inputs_embeds.shape[1]
+                position_ids = self.create_position_ids_from_inputs_embeds(inputs_embeds)
 
-            tied_embeds = self.position_embeddings(target_positions[jump_mask])
+            if hasattr(self, "position_ids") and self.position_ids is not None:
+                 # Note: This is a hack because the original BertEmbeddings implementation can rely on self.position_ids 
+                 # but we want to be safe. Typically self.create_position_ids_... is enough.
+                 pass
+
+        # Get base position embeddings (standard lookup)
+        # We need to compute them ourselves or call super part-way, but super().forward sums everything.
+        # So we better compute position_embeddings manually here to modify them.
+        
+        position_embeddings = self.position_embeddings(position_ids)
+        
+        # --- JTRANS WEIGHT TYING LOGIC START ---
+        # "the source token’s embedding (JUMP_X) is used as the positional encoding of the target token (P_X)"
+        
+        # We need to find which positions in the sequence allow for this replacement.
+        # self.pos_to_jie_map maps Position Index -> Jump Token ID.
+        
+        # Only valid for positions < MAX_LEN.
+        # 'position_ids' contains the positions for the current batch.
+        
+        # Check valid range for lookups
+        valid_pos_mask = (position_ids < self.pos_to_jie_map.size(0)) & (position_ids >= 0)
+        
+        # Retrieve the Jump Token ID for each position in the batch
+        # Initialize with -1 (meaning no Jump Token for this position)
+        mapped_jump_token_ids = torch.full_like(position_ids, -1)
+        
+        mapped_jump_token_ids[valid_pos_mask] = self.pos_to_jie_map[position_ids[valid_pos_mask]]
+        
+        # Where do we actually have a mapped Jump Token?
+        replace_mask = mapped_jump_token_ids != -1
+        
+        if replace_mask.any():
+            # Fetch the WORD embeddings of those Jump Tokens
+            # These are the "source embeddings"
+            jump_token_embeds = self.word_embeddings(mapped_jump_token_ids[replace_mask])
             
-            inputs_embeds[jump_mask] = tied_embeds
+            # Replace the standard position embedding with the shared jump token embedding
+            position_embeddings[replace_mask] = jump_token_embeds
+            
+        # --- JTRANS WEIGHT TYING LOGIC END ---
 
-        return super().forward(
-            input_ids=input_ids,
-            token_type_ids=token_type_ids,
-            position_ids=position_ids,
-            inputs_embeds=inputs_embeds,
-            past_key_values_length=past_key_values_length
-        )
+        # 3. Token Type Embeddings
+        if token_type_ids is None:
+            if hasattr(self, "token_type_ids"):
+                buffered_token_type_ids = self.token_type_ids[:, :seq_length]
+                buffered_token_type_ids_expanded = buffered_token_type_ids.expand(input_ids.shape[0], seq_length)
+                token_type_ids = buffered_token_type_ids_expanded
+            else:
+                token_type_ids = torch.zeros(input_ids.size(), dtype=torch.long, device=self.position_embeddings.weight.device)
+
+        token_type_embeddings = self.token_type_embeddings(token_type_ids)
+
+        # 4. Sum and Norm
+        embeddings = inputs_embeds + position_embeddings + token_type_embeddings
+        embeddings = self.LayerNorm(embeddings)
+        embeddings = self.dropout(embeddings)
+        return embeddings
 
 class JTransBERT(nn.Module):
     def __init__(self, config_obj, tokenizer=None):
@@ -62,17 +114,23 @@ class JTransBERT(nn.Module):
         self.bert_mlm = BertForMaskedLM(self.bert_config)
 
         if self.use_jtrans and tokenizer is not None:
-            jump_map = torch.full((real_vocab_size,), -1, dtype=torch.long)
+        if self.use_jtrans and tokenizer is not None:
+            # New Mapping: Position Index -> Jump Token ID
+            # Default to -1
+            pos_to_jie_map = torch.full((config_obj.MAX_LEN,), -1, dtype=torch.long)
             vocab = tokenizer.get_vocab()
             
             count_jumps = 0
             for i in range(config_obj.NUM_JTP_CLASSES):
+                if i >= config_obj.MAX_LEN: break
+                
                 token_str = f"[JUMP_{i}]"
                 if token_str in vocab:
-                    jump_map[vocab[token_str]] = i
+                    # If this token exists, map Position 'i' to its Token ID
+                    pos_to_jie_map[i] = vocab[token_str]
                     count_jumps += 1
             
-            self.bert_mlm.bert.embeddings = JTransEmbeddings(self.bert_config, jump_map)
+            self.bert_mlm.bert.embeddings = JTransEmbeddings(self.bert_config, pos_to_jie_map)
             print(f"[Model] JTrans Embeddings Active. Mapped {count_jumps} jump tokens.")
 
         if self.use_jtrans:
