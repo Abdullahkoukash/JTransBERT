@@ -5,7 +5,7 @@ import torch
 import numpy as np
 from torch.utils.data import DataLoader, Subset
 from torch.optim import AdamW
-from torch.cuda.amp import GradScaler, autocast
+# from torch.cuda.amp import GradScaler, autocast # Deprecated
 from transformers import BertTokenizerFast, get_linear_schedule_with_warmup
 from tqdm import tqdm
 from torch.utils.tensorboard import SummaryWriter
@@ -93,7 +93,7 @@ def run_training():
     scheduler = get_linear_schedule_with_warmup(optimizer, num_warmup_steps=int(0.1*total_steps), num_training_steps=total_steps)
     
     # Scaler (Only active if USE_AMP=True)
-    scaler = GradScaler(enabled=Config.USE_AMP) if Config.USE_AMP else None
+    scaler = torch.amp.GradScaler('cuda', enabled=Config.USE_AMP) if Config.USE_AMP else None
 
     log_dir = os.path.join(Config.OUTPUT_DIR, "runs")
     if os.path.exists(log_dir): shutil.rmtree(log_dir)
@@ -128,7 +128,7 @@ def run_training():
                 input_ids = torch.clamp(input_ids, max=Config.VOCAB_SIZE - 1)
 
             # --- FORWARD PASS ---
-            with autocast(enabled=Config.USE_AMP):
+            with torch.amp.autocast('cuda', enabled=Config.USE_AMP):
                 outputs = model(input_ids, attention_mask, labels_mlm, labels_jtp)
                 loss = outputs["loss"] / Config.ACCUMULATION_STEPS
                 
@@ -231,7 +231,7 @@ def run_training():
                 labels_mlm = batch["labels_mlm"].to(device)
                 labels_jtp = batch["labels_jtp"].to(device) if Config.USE_JTRANS else None
 
-                with autocast(enabled=Config.USE_AMP):
+                with torch.amp.autocast('cuda', enabled=Config.USE_AMP):
                     outputs = model(input_ids, attention_mask, labels_mlm, labels_jtp)
                 
                 # Accumulate Losses
