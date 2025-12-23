@@ -71,8 +71,19 @@ class JTransEmbeddings(BertEmbeddings):
             # These are the "source embeddings"
             jump_token_embeds = self.word_embeddings(mapped_jump_token_ids[replace_mask])
             
-            # Replace the standard position embedding with the shared jump token embedding
-            position_embeddings[replace_mask] = jump_token_embeds
+            # OPTIMIZATION: Use torch.where instead of in-place assignment 
+            # In-place ops like `pos[mask] = val` break torch.compile graphs and can cause Autograd errors.
+            # Convert flattened/masked updates back to tensor shape or use where.
+            
+            # Since jump_token_embeds is flattened, we need to handle this carefully.
+            # Best approach: Create a full tensor of replacements first.
+            
+            full_jump_embeds = self.word_embeddings(torch.clamp(mapped_jump_token_ids, min=0)) # Clamp -1 to 0 just for lookup safety
+            # Now use torch.where to mix them
+            # expand replace_mask for broadcasting: (Batch, Seq) -> (Batch, Seq, Hidden)
+            replace_mask_expanded = replace_mask.unsqueeze(-1).expand_as(position_embeddings)
+            
+            position_embeddings = torch.where(replace_mask_expanded, full_jump_embeds, position_embeddings)
             
         # --- JTRANS WEIGHT TYING LOGIC END ---
 
