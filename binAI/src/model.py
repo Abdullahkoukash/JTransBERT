@@ -109,6 +109,10 @@ class JTransBERT(nn.Module):
         super().__init__()
         self.use_jtrans = config_obj.USE_JTRANS
         self.enable_mlm = getattr(config_obj, "ENABLE_MLM", True)
+        
+        # Loss Weights form Config
+        self.loss_weight_mlm = getattr(config_obj, "LOSS_WEIGHT_MLM", 1.0)
+        self.loss_weight_jtp = getattr(config_obj, "LOSS_WEIGHT_JTP", 1.0)
 
 
         real_vocab_size = config_obj.VOCAB_SIZE
@@ -164,12 +168,7 @@ class JTransBERT(nn.Module):
             output_hidden_states=True,
         )
 
-        loss = torch.tensor(0.0, device=input_ids.device)
-        
-        if self.enable_mlm and outputs.loss is not None:
-            loss = outputs.loss
-        device = input_ids.device
-        jtp_loss = torch.tensor(0.0, device=device)
+        jtp_loss = torch.tensor(0.0, device=input_ids.device)
         jtp_logits = None
 
         if self.use_jtrans:
@@ -185,13 +184,15 @@ class JTransBERT(nn.Module):
                         jtp_logits.view(-1, self.jtp_head[-1].out_features),
                         labels_jtp.view(-1),
                     )
-                    loss = loss + jtp_loss
-                else:
-                    jtp_loss = torch.tensor(0.0, device=device)
+        
+        # --- Weighted Loss Calculation ---
+        mlm_loss_raw = outputs.loss if (self.enable_mlm and outputs.loss is not None) else torch.tensor(0.0, device=input_ids.device)
+        
+        total_loss = (mlm_loss_raw * self.loss_weight_mlm) + (jtp_loss * self.loss_weight_jtp)
 
         return {
-            "loss": loss + jtp_loss,
-            "mlm_loss": outputs.loss if (self.enable_mlm and outputs.loss is not None) else torch.tensor(0.0, device=device),
+            "loss": total_loss,
+            "mlm_loss": mlm_loss_raw,
             "jtp_loss": jtp_loss,
             "mlm_logits": outputs.logits,
             "jtp_logits": jtp_logits,

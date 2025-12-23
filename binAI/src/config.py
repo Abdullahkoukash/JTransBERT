@@ -1,6 +1,9 @@
 class Config:
     USE_JTRANS = True 
     ENABLE_MLM = True
+    
+    LOSS_WEIGHT_MLM = 1.0
+    LOSS_WEIGHT_JTP = 1.0
 
     DATA_DIR = "../data/new_raw_data/"
 
