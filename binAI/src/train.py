@@ -29,10 +29,11 @@ def calculate_accuracy(logits, labels):
     return (predictions[mask] == labels[mask]).float().mean().item()
 
 def check_nan(tensor, name=""):
-    """Helper function: Checks Tensor for NaN/Inf"""
-    if torch.isnan(tensor).any() or torch.isinf(tensor).any():
-        return True
-    return False
+    """Helper function: Checks Tensor for NaN/Inf.
+    Returns: 0 (OK), 1 (NaN), 2 (Inf)"""
+    if torch.isnan(tensor).any(): return 1
+    if torch.isinf(tensor).any(): return 2
+    return 0
 
 def run_training():
     # 1. Pipeline & Tokenizer
@@ -138,8 +139,9 @@ def run_training():
                 jtp_val = outputs["jtp_loss"].item() if outputs["jtp_loss"] is not None else 0.0
 
             # --- NAN CHECK 1: FORWARD ---
-            if check_nan(outputs["loss"], "Loss"):
-                logger.error(f"FATAL: NaN in Loss detected at Step {step}!")
+            loss_status = check_nan(outputs["loss"])
+            if loss_status != 0:
+                logger.error(f"FATAL: {'NaN' if loss_status==1 else 'Inf'} in Loss detected at Step {step}!")
                 logger.error(f"Values -> Total: {loss_val}, MLM: {mlm_val}, JTP: {jtp_val}")
                 logger.error("Skipping this batch to avoid crash...")
                 loss = torch.tensor(0.0, device=device, requires_grad=True)
@@ -161,19 +163,30 @@ def run_training():
                 total_epoch_mlm += mlm_val
                 total_epoch_jtp += jtp_val
 
-                # --- GRADIENT CHECK (NaN) ---
+                # --- GRADIENT CHECK (NaN/Inf) ---
                 grad_nan_found = False
+                grad_issue_type = "None"
+                
+                # Check gradients - Just logging, let Scaler handle actions
                 for name, param in model.named_parameters():
-                    if param.grad is not None and check_nan(param.grad):
-                        logger.critical(f"FATAL: NaN in Gradient detected at Layer: {name}")
-                        grad_nan_found = True
-                        break
+                    if param.grad is not None:
+                        status = check_nan(param.grad)
+                        if status != 0:
+                            grad_issue_type = "NaN" if status == 1 else "Inf"
+                            logger.warning(f"Gradient Instability: {grad_issue_type} detected at Layer: {name}")
+                            grad_nan_found = True
+                            break
                 
                 if grad_nan_found:
-                    logger.error("NaN in Gradient detected. Zeroing gradients and skipping step.")
-                    optimizer.zero_grad()
-                    continue
-                    # sys.exit(1)
+                    if scaler is None:
+                         # Manual handling for FP32 (No Scaler)
+                         logger.error(f"{grad_issue_type} in Gradient detected (No Scaler). Zeroing and Skipping step.")
+                         optimizer.zero_grad()
+                         continue
+                    else:
+                         # AMP Handling: Log and proceed. Scaler.step() will skip internally and Scaler.update() will reduce scale.
+                         # CRITICAL: Do NOT call optimizer.zero_grad() or continue here, or Scaler state desyncs (triggering 'unscale_ detected' error next step).
+                         logger.warning(f"{grad_issue_type} in Gradient. Letting GradScaler handle skip and scale reduction.")
 
                 # Gradient Clipping (The most important protection!)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
