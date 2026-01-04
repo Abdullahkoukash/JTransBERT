@@ -4,6 +4,7 @@ from transformers import BertTokenizerFast
 from .model import JTransBERT
 from .config import Config
 from .utils import AssemblyNormalizer
+from .preprocessing_eval import process_file_content
 
 class JTransInference:
     def __init__(self, model_path, device=None):
@@ -11,6 +12,7 @@ class JTransInference:
         self.model_path = model_path
         self._load_model()
         self.normalizer = AssemblyNormalizer()
+        self._debug_printed = False
 
     def _load_model(self):
         print(f"Loading model from {self.model_path}...")
@@ -21,9 +23,7 @@ class JTransInference:
         
         self.model = JTransBERT(Config, self.tokenizer).to(self.device)
         
-        # Try loading weights (Bin or SafeTensors)
         try:
-             # Check for safetensors first (Default in newer Transformers)
             st_path = os.path.join(self.model_path, "model.safetensors")
             bin_path = os.path.join(self.model_path, "pytorch_model.bin")
             
@@ -33,7 +33,6 @@ class JTransInference:
             elif os.path.exists(bin_path):
                 sd = torch.load(bin_path, map_location=self.device)
             else:
-                 # Check sub-folder
                 st_path = os.path.join(self.model_path, "bert_model", "model.safetensors")
                 bin_path = os.path.join(self.model_path, "bert_model", "pytorch_model.bin")
                 if os.path.exists(st_path):
@@ -42,9 +41,8 @@ class JTransInference:
                 else:
                      sd = torch.load(bin_path, map_location=self.device)
 
-            self.model.load_state_dict(sd, strict=False) # Strict=False because JTransHead might be separate
+            self.model.load_state_dict(sd, strict=False)
             
-            # Load JTP Head if exists
             jtp_path = os.path.join(self.model_path, "jtp_head.pt")
             if os.path.exists(jtp_path):
                  self.model.jtp_head.load_state_dict(torch.load(jtp_path, map_location=self.device, weights_only=True))
@@ -60,68 +58,46 @@ class JTransInference:
         Parses a file, splits into functions, and returns a list of dicts:
         [{'name': 'func_X', 'embedding': np.array, 'tokens': int}, ...]
         """
+        
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
 
-        lines = content.splitlines()
-        functions = []
-        current_func_lines = []
-        current_func_name = None
-        in_func = False
-
-        # --- PASS 1: Split into Functions ---
-        for line in lines:
-            if line.startswith("### FUNC:"):
-                in_func = True
-                current_func_name = line.split(":", 1)[1].strip()
-                current_func_lines = []
-            elif line.startswith("### ENDFUNC"):
-                in_func = False
-                if current_func_lines and current_func_name:
-                    functions.append((current_func_name, current_func_lines))
-            elif in_func:
-                current_func_lines.append(line)
-
+        # Use the shared preprocessing logic!
+        processed_data = process_file_content(content, self.tokenizer, self.normalizer, min_func_len=min_tokens, max_len=Config.MAX_LEN)
+        
         results = []
         
-        # --- PASS 2: Process Each Function ---
-        for func_name, func_lines in functions:
-            full_text = ""
-            for line in func_lines:
-                parts = line.strip().split("\t")
-                if len(parts) >= 2:
-                    norm_line = self.normalizer.normalize_keep_numbers(parts[1] + " " + (parts[2] if len(parts) > 2 else ""))
-                    full_text += norm_line + " "
+        # DEBUG: Show user what text is being evaluated (Once)
+        if not self._debug_printed and len(processed_data) > 0:
+            import logging
+            logger = logging.getLogger("Evaluate")
             
-            if not full_text.strip(): continue
+            # Reconstruct text from IDs for display
+            first_func = processed_data[0]
+            ids = first_func["input_ids"]
+            # Filter standard specials
+            ids = [i.item() for i in ids if i not in [self.tokenizer.pad_token_id, self.tokenizer.cls_token_id, self.tokenizer.sep_token_id]]
+            decoded = self.tokenizer.decode(ids)
+            
+            logger.info(f"\n[DEBUG] Example Eval Tokens ({first_func['func_name']}):\n{decoded[:500]} ... [truncated]\n")
+            self._debug_printed = True
 
-            # Tokenize
-            tokens = self.tokenizer(full_text, add_special_tokens=False)["input_ids"]
+        for item in processed_data:
+            input_ids = item["input_ids"].unsqueeze(0).to(self.device)   # [1, MaxLen]
+            attention_mask = item["attention_mask"].unsqueeze(0).to(self.device) # [1, MaxLen]
             
-            # --- FILTER: Min Length ---
-            if len(tokens) < min_tokens:
-                continue
-
-            # Chunking (Standard Sliding Window or Truncation)
-            # For JTrans evaluation, typically we take the first chunk (up to MAX_LEN)
-            # or mean of chunks. For simplicity -> First Chunk (Standard for Function Embedding tasks)
-            
-            input_ids = [self.tokenizer.cls_token_id] + tokens[:Config.MAX_LEN-2] + [self.tokenizer.sep_token_id]
-            pad_len = Config.MAX_LEN - len(input_ids)
-            if pad_len > 0:
-                input_ids += [self.tokenizer.pad_token_id] * pad_len
-            
-            batch_input = torch.tensor([input_ids], dtype=torch.long).to(self.device)
-            batch_mask = (batch_input != self.tokenizer.pad_token_id).long().to(self.device)
-
+            # Run Model
             with torch.no_grad():
-                outputs = self.model.bert_mlm.bert(batch_input, attention_mask=batch_mask)
+                outputs = self.model.bert_mlm.bert(input_ids, attention_mask=attention_mask)
                 cls_embedding = outputs.last_hidden_state[:, 0, :] # [1, Hidden]
-                
+            
+            # Count actual tokens
+            num_tokens = (input_ids != self.tokenizer.pad_token_id).sum().item()
+
             results.append({
-                "name": func_name,
+                "name": item["func_name"],
                 "embedding": cls_embedding.cpu().numpy()[0],
-                "num_tokens": len(tokens)
+                "num_tokens": num_tokens
             })
 
         return results
