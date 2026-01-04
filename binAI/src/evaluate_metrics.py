@@ -2,130 +2,212 @@ import torch
 import glob
 import os
 import csv
+import yaml
 import numpy as np
+import random
 from tqdm import tqdm
-from transformers import BertTokenizerFast
-from torch.utils.data import DataLoader
 from sklearn.metrics.pairwise import cosine_similarity
-
-from .config import Config
-
 from .inference import JTransInference
 
-K_VALUES = [1, 5, 10] 
+# Load Config
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "inference_config.yaml")
 
+def load_config():
+    if not os.path.exists(CONFIG_PATH):
+        raise FileNotFoundError(f"Config file not found at {CONFIG_PATH}")
+    with open(CONFIG_PATH, "r") as f:
+        return yaml.safe_load(f)
 
-def extract_label_from_filename(filename):
-    base = os.path.basename(filename).replace(".txt", "")
-    if "_" in base:
-        return base.split("_")[-1]
-    return base
-
-
-def calculate_metrics(model_path):
-    print(f"--- Starting Evaluation with Model: {model_path} ---")
+def calculate_metrics():
+    cfg = load_config()
+    model_path = cfg["model_path"]
+    data_path = cfg["data_path"]
+    min_tokens = cfg.get("min_func_tokens", 10)
+    pool_size = cfg.get("pool_size", -1)
+    
+    print(f"--- Starting Evaluation ---")
+    print(f"Model: {model_path}")
+    print(f"Data: {data_path}")
+    print(f"Min Tokens: {min_tokens}")
 
     inference = JTransInference(model_path)
+    test_files = glob.glob(f"{data_path}/*.txt")
     
-    test_files = glob.glob(f"{Config.DATA_DIR}/test/*.txt")[:]
     if not test_files:
         print("No test files found!")
         return
 
-    print(f"Calculating Embeddings for {len(test_files)} files...")
+    # --- STEP 1: Build Function Database ---
+    print(f"Building Database from {len(test_files)} files...")
+    
+    # Structure: [ {'emb': vec, 'func_name': str, 'file': str}, ... ]
+    db = []
+    
+    for fpath in tqdm(test_files, desc="Processing Files"):
+        filename = os.path.basename(fpath)
+        func_embs = inference.get_function_embeddings(fpath, min_tokens=min_tokens)
+        
+        for item in func_embs:
+            # We store the Function Name and the Filename (Compiler/Opt config)
+            db.append({
+                "vec": item["embedding"],
+                "func_name": item["name"],
+                "file": filename,
+                "full_id": f"{filename}::{item['name']}"
+            })
 
-    embeddings = []
-    labels = []
-
-    for fpath in tqdm(test_files):
-        emb = inference.get_embedding(fpath)
-        if emb is not None:
-            embeddings.append(emb)
-            labels.append(extract_label_from_filename(fpath))
-
-    embeddings = np.array(embeddings)
-    if len(embeddings) == 0:
-        print("No embeddings generated.")
+    if not db:
+        print("No valid functions found (check min_tokens filter).")
         return
 
-    print("Calculating Similarity Matrix...")
-    sim_matrix = cosine_similarity(embeddings)
-
-    print("Calculating Precision, MRR, nDCG...")
-
-    map_k = {k: [] for k in K_VALUES}
+    print(f"Database built. Total Functions: {len(db)}")
+    
+    # --- STEP 2: Similarity Search ---
+    print("Running Similarity Search...")
+    
+    # Metrics Storage
+    k_values = cfg.get("k_values", [1, 5, 10])
+    recall_k = {k: [] for k in k_values}
     mrr_list = []
     ndcg_list = []
-
-    for i in range(len(embeddings)):
-        query_label = labels[i]
-        sorted_indices = np.argsort(sim_matrix[i])[::-1]
-        sorted_indices = [idx for idx in sorted_indices if idx != i]
-
-        relevance = [1 if labels[idx] == query_label else 0 for idx in sorted_indices]
-
-        # Precision@K
-        for k in K_VALUES:
-            num_relevant = sum(relevance[:k])
-            map_k[k].append(num_relevant / k)
-
-        # MRR
-        first_match_idx = next((x for x, val in enumerate(relevance) if val == 1), -1)
-        if first_match_idx != -1:
-            mrr_list.append(1.0 / (first_match_idx + 1))
+    
+    # For every function in the DB, treat it as a Query
+    # The "Ground Truth" are other functions in the DB with the SAME NAME but DIFFERENT FILE
+    
+    # Optimization: Use Matrix Operations
+    # But if DB is huge (>50k), we might crash memory. 
+    # Let's do batch processing or per-query loops if pool_size is active.
+    
+    all_vecs = np.array([d["vec"] for d in db])
+    
+    for i, query in enumerate(tqdm(db, desc="Evaluating")):
+        query_vec = query["vec"].reshape(1, -1)
+        query_name = query["func_name"]
+        query_file = query["file"]
+        
+        # Define Ground Truths: Same Function Name, Different File
+        # We need indices of positive matches
+        pos_indices = [
+            idx for idx, candidate in enumerate(db)
+            if candidate["func_name"] == query_name and candidate["file"] != query_file
+        ]
+        
+        if not pos_indices:
+            # If a function exists only in one file, we can't evaluate retrieval. Skip.
+            continue
+            
+        # Select Candidates (Pool)
+        if pool_size > 0 and pool_size < len(db):
+            # Sample Random Negatives
+            # We must include the positives + random negatives
+            neg_indices = [idx for idx in range(len(db)) if idx not in pos_indices and idx != i]
+            
+            # If not enough negatives, take all
+            sample_size = min(len(neg_indices), pool_size)
+            sampled_neg_indices = random.sample(neg_indices, sample_size)
+            
+            # Final Pool Indices
+            pool_indices = pos_indices + sampled_neg_indices
         else:
+            # Full Search
+            pool_indices = [idx for idx in range(len(db)) if idx != i]
+            
+        # Calculate Cosine Similarity against Pool
+        pool_vecs = all_vecs[pool_indices]
+        sims = cosine_similarity(query_vec, pool_vecs)[0] # Shape: [PoolSize]
+        
+        # We need to map back which index in `sims` corresponds to a positive match
+        # The first `len(pos_indices)` elements in `pool_indices` are our positives.
+        
+        # Sort by similarity (High to Low)
+        sorted_indices_local = np.argsort(sims)[::-1]
+        
+        # Where did our positives land?
+        # In our `pool_indices`, the positives are at indices 0, 1, ... len(pos_indices)-1
+        # Let's check the rank of any of these "Positive Local Indices"
+        
+        # Convert local sorted indices to "Is Positive?" boolean array
+        # Optimization logic:
+        # pool_indices structure: [Pos1, Pos2, Neg1, Neg2, Neg3...]
+        # Local Index 0 -> Pos1
+        # Local Index 1 -> Pos2
+        
+        is_hit_array = [
+            1 if (sorted_idx < len(pos_indices)) else 0 
+            for sorted_idx in sorted_indices_local
+        ]
+        
+        # --- METRICS ---
+        
+        # Recall@K (Is ANY positive in the top K?)
+        for k in k_values:
+            hits_at_k = sum(is_hit_array[:k])
+            recall_k[k].append(1 if hits_at_k > 0 else 0)
+            
+        # MRR (Rank of the FIRST positive)
+        try:
+            first_hit_rank = is_hit_array.index(1) + 1 # 1-based
+            mrr_list.append(1.0 / first_hit_rank)
+        except ValueError:
             mrr_list.append(0.0)
-
+            
         # nDCG@10
+        # Rel: 1 for Positive, 0 for Negative
+        # IDCG (Best possible): 1, 1, ... (as many as we have positives)
         k_ndcg = 10
         dcg = 0.0
         idcg = 0.0
-        current_rel = relevance[:k_ndcg]
-        ideal_rel = sorted(current_rel, reverse=True)
-
-        for idx, val in enumerate(current_rel):
-            dcg += (2**val - 1) / np.log2(idx + 2)
-
-        for idx, val in enumerate(ideal_rel):
-            idcg += (2**val - 1) / np.log2(idx + 2)
-
+        
+        current_rel = is_hit_array[:k_ndcg]
+        
+        # Calculate DCG
+        for idx, rel in enumerate(current_rel):
+            if rel == 1:
+                dcg += 1.0 / np.log2(idx + 2)
+                
+        # Calculate IDCG
+        num_possible_matches = min(len(pos_indices), k_ndcg)
+        for idx in range(num_possible_matches):
+            idcg += 1.0 / np.log2(idx + 2)
+            
         if idcg > 0:
             ndcg_list.append(dcg / idcg)
         else:
             ndcg_list.append(0.0)
 
-    avg_p1 = np.mean(map_k[1])
-    avg_p5 = np.mean(map_k[5])
-    avg_p10 = np.mean(map_k[10])
+    # --- REPORTING ---
+    if not mrr_list:
+        print("No queries had valid ground truths for evaluation.")
+        return
+
+    avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
     avg_mrr = np.mean(mrr_list)
     avg_ndcg = np.mean(ndcg_list)
 
     print("\n=== EVALUATION RESULTS ===")
-    print(f"Modell: {model_path}")
-    print(f"Precision@1:  {avg_p1:.4f}")
-    print(f"Precision@5:  {avg_p5:.4f}")
-    print(f"Precision@10: {avg_p10:.4f}")
-    print(f"MRR:          {avg_mrr:.4f}")
-    print(f"nDCG@10:      {avg_ndcg:.4f}")
+    print(f"Model: {model_path}")
+    for k, val in avg_recall.items():
+        print(f"Recall@{k}:  {val:.4f}")
+    print(f"MRR:        {avg_mrr:.4f}")
+    print(f"nDCG@10:    {avg_ndcg:.4f}")
     print("==========================\n")
 
-    csv_filename = "evaluation_results.csv"
-    csv_path = os.path.join(model_path, csv_filename)
-    print(f"Writing results to: {csv_path}")
-
-    header = ["Model_Path", "Precision@1", "Precision@5", "Precision@10", "MRR", "nDCG@10"]
-    row = [model_path, avg_p1, avg_p5, avg_p10, avg_mrr, avg_ndcg]
-
+    # Save CSV
+    csv_path = cfg.get("output_csv", "results.csv")
+    full_csv_path = os.path.join(model_path, csv_path)
+    
+    header = ["Model"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
+    row = [model_path] + [avg_recall[k] for k in k_values] + [avg_mrr, avg_ndcg]
+    
     try:
-        with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
+        write_header = not os.path.exists(full_csv_path)
+        with open(full_csv_path, mode="a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            writer.writerow(header)
+            if write_header: writer.writerow(header)
             writer.writerow(row)
-        print("CSV file successfully saved.")
+        print(f"Saved to {full_csv_path}")
     except Exception as e:
         print(f"Error saving CSV: {e}")
 
-
-# if __name__ == "__main__":
-#     # calculate_metrics(r"Pfad/Zu/Modell")
-#     pass
+if __name__ == "__main__":
+    calculate_metrics()

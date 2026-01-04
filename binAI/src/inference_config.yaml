@@ -1,0 +1,12 @@
+model_path: "binAI/results/JTP_01/bert_model_ep1"
+data_path: "binAI/data/new_raw_data/val"
+output_csv: "evaluation_results.csv"
+
+# Function Filtering
+min_func_tokens: 16 
+
+# Search Optimization
+pool_size: -1     # Compare each query against N random candidates (-1 for FULL dataset search)
+batch_size: 512  
+
+k_values: [1, 5, 10]
