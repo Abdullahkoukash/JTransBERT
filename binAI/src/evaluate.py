@@ -1,11 +1,11 @@
 import torch
 import torch.nn.functional as F
-from .inference import JTransInference
+from .inference import InferencePipeline
 
 
 def evaluate_similarity(file1, file2, model_path):
     print(f"Loading Model from {model_path}...")
-    inference = JTransInference(model_path)
+    inference = InferencePipeline(model_path)
     
     print(f"Calculating Embeddings...")
     emb1 = inference.get_embedding(file1)

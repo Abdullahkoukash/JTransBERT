@@ -7,7 +7,6 @@ import os
 class JTransEmbeddings(BertEmbeddings):
     def __init__(self, config, pos_to_jie_map_tensor):
         super().__init__(config)
-        # pos_to_jie_map_tensor: Mapping Position -> Jump Token ID (or -1)
         self.register_buffer("pos_to_jie_map", pos_to_jie_map_tensor)
 
     def forward(
@@ -47,36 +46,23 @@ class JTransEmbeddings(BertEmbeddings):
         
         # --- JTRANS WEIGHT TYING LOGIC START ---
         # "the source token’s embedding (JUMP_X) is used as the positional encoding of the target token (P_X)"
-        
-        # We need to find which positions in the sequence allow for this replacement.
         # self.pos_to_jie_map maps Position Index -> Jump Token ID.
+
         
-        # Only valid for positions < MAX_LEN.
-        # 'position_ids' contains the positions for the current batch.
-        
-        # Check valid range for lookups
         valid_pos_mask = (position_ids < self.pos_to_jie_map.size(0)) & (position_ids >= 0)
         
         # Retrieve the Jump Token ID for each position in the batch
-        # Initialize with -1 (meaning no Jump Token for this position)
         mapped_jump_token_ids = torch.full_like(position_ids, -1)
         
         mapped_jump_token_ids[valid_pos_mask] = self.pos_to_jie_map[position_ids[valid_pos_mask]]
         
-        # Where do we actually have a mapped Jump Token?
         replace_mask = mapped_jump_token_ids != -1
         
         if replace_mask.any():
-            # Fetch the WORD embeddings of those Jump Tokens
-            # These are the "source embeddings"
+            # source embeddings
             jump_token_embeds = self.word_embeddings(mapped_jump_token_ids[replace_mask])
             
             # OPTIMIZATION: Use torch.where instead of in-place assignment 
-            # In-place ops like `pos[mask] = val` break torch.compile graphs and can cause Autograd errors.
-            # Convert flattened/masked updates back to tensor shape or use where.
-            
-            # Since jump_token_embeds is flattened, we need to handle this carefully.
-            # Best approach: Create a full tensor of replacements first.
             
             full_jump_embeds = self.word_embeddings(torch.clamp(mapped_jump_token_ids, min=0)) # Clamp -1 to 0 just for lookup safety
             # Now use torch.where to mix them
@@ -85,7 +71,6 @@ class JTransEmbeddings(BertEmbeddings):
             
             position_embeddings = torch.where(replace_mask_expanded, full_jump_embeds, position_embeddings)
             
-        # --- JTRANS WEIGHT TYING LOGIC END ---
 
         # 3. Token Type Embeddings
         if token_type_ids is None:
