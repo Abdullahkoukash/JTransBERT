@@ -6,3 +6,6 @@ tokenizers
 scikit-learn
 angr
 tensorboard
+safetensors
+pyyaml
+scikit-learn

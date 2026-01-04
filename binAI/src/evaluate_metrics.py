@@ -37,7 +37,6 @@ def calculate_metrics():
         print("No test files found!")
         return
 
-    # --- STEP 1: Build Function Database ---
     print(f"Building Database from {len(test_files)} files...")
     
     # Structure: [ {'emb': vec, 'func_name': str, 'file': str}, ... ]
@@ -62,10 +61,8 @@ def calculate_metrics():
 
     print(f"Database built. Total Functions: {len(db)}")
     
-    # --- STEP 2: Similarity Search ---
     print("Running Similarity Search...")
     
-    # Metrics Storage
     k_values = cfg.get("k_values", [1, 5, 10])
     recall_k = {k: [] for k in k_values}
     mrr_list = []
@@ -193,8 +190,16 @@ def calculate_metrics():
     print("==========================\n")
 
     # Save CSV
-    csv_path = cfg.get("output_csv", "results.csv")
-    full_csv_path = os.path.join(model_path, csv_path)
+    csv_filename = cfg.get("output_csv", "evaluation_results.csv")
+    
+    # Logic: Model Path is usually ".../ExperimentName/bert_model_epX"
+    # We want ".../ExperimentName/results/csv_filename"
+    
+    experiment_dir = os.path.dirname(model_path) # Up one level -> .../ExperimentName
+    results_dir = os.path.join(experiment_dir, "results")
+    os.makedirs(results_dir, exist_ok=True)
+    
+    full_csv_path = os.path.join(results_dir, csv_filename)
     
     header = ["Model"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
     row = [model_path] + [avg_recall[k] for k in k_values] + [avg_mrr, avg_ndcg]
@@ -205,7 +210,7 @@ def calculate_metrics():
             writer = csv.writer(f)
             if write_header: writer.writerow(header)
             writer.writerow(row)
-        print(f"Saved to {full_csv_path}")
+        print(f"Saved results to: {full_csv_path}")
     except Exception as e:
         print(f"Error saving CSV: {e}")
 
