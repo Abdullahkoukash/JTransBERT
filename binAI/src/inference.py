@@ -4,8 +4,10 @@ import logging
 from transformers import BertTokenizerFast, BertForMaskedLM
 from .model import JTransBERT, JTransEmbeddings
 from .config import Config
-from .utils import AssemblyNormalizer
+from .utils import AssemblyNormalizer, setup_logger
 from .preprocessing_eval import process_file_content
+
+logger = setup_logger("Inference")
 
 class InferencePipeline:
     def __init__(self, model_path, device=None):
@@ -21,7 +23,8 @@ class InferencePipeline:
         self._debug_printed = False
 
     def _load_model(self):
-        print(f"Loading model from {self.model_path}...")
+        logger.info(f"Loading model from {self.model_path}...")
+        logger.info(f"[Device] Using: {self.device}")
         torch.manual_seed(42)
         
         self.tokenizer = BertTokenizerFast.from_pretrained(self.model_path)
@@ -55,13 +58,13 @@ class InferencePipeline:
             jtrans_emb.LayerNorm.bias.data = bert_mlm.bert.embeddings.LayerNorm.bias.data.clone()
             
             self.model.bert_mlm.bert.embeddings = jtrans_emb
-            print("[Model] JTrans Embeddings Active.")
+            logger.info("[Model] JTrans Embeddings Active.")
         
         # Load JTP head
         jtp_path = os.path.join(self.model_path, "jtp_head.pt")
         if os.path.exists(jtp_path):
             self.model.jtp_head.load_state_dict(torch.load(jtp_path, map_location=self.device, weights_only=True))
-            print("[Model] JTP Head Loaded.")
+            logger.info("[Model] JTP Head Loaded.")
         
         self.model.eval()
 
