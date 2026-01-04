@@ -1,4 +1,4 @@
-model_path: "binAI/results/JTP_01/bert_model_ep1"
+model_path: "binAI/results/JTP_01" # Point to Experiment Root to Auto-Select Best Epoch
 data_path: "binAI/data/new_raw_data/val"
 output_csv: "evaluation_results.csv"
 

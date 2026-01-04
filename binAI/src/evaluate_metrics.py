@@ -8,8 +8,11 @@ import random
 from tqdm import tqdm
 from sklearn.metrics.pairwise import cosine_similarity
 from .inference import JTransInference
+from .analyze_tensorboard import find_best_epoch
+from .utils import setup_logger
 
-# Load Config
+logger = setup_logger("Evaluate")
+
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "inference_config.yaml")
 
 def load_config():
@@ -25,19 +28,43 @@ def calculate_metrics():
     min_tokens = cfg.get("min_func_tokens", 10)
     pool_size = cfg.get("pool_size", -1)
     
-    print(f"--- Starting Evaluation ---")
-    print(f"Model: {model_path}")
-    print(f"Data: {data_path}")
-    print(f"Min Tokens: {min_tokens}")
+    # AUTO-SELECT BEST MODEL
+    runs_dir = os.path.join(model_path, "runs")
+    if os.path.exists(runs_dir):
+        logger.info(f"Detected Experiment Root at {model_path}. Auto-selecting best model from Tensorboard logs...")
+        best_ep, min_loss = find_best_epoch(runs_dir)
+        
+        if best_ep is not None:            
+            auto_path = os.path.join(model_path, f"bert_model_ep{best_ep+1}")
+            if os.path.exists(auto_path):
+                logger.info(f"Selected Best Model: {auto_path} (Loss: {min_loss:.6f})")
+                model_path = auto_path
+            else:
+                logger.warning(f"Best epoch is {best_ep+1} but folder {auto_path} not found. Attempting fuzzy match...")
+                all_subdirs = [d for d in os.listdir(model_path) if os.path.isdir(os.path.join(model_path, d))]
+                match = next((d for d in all_subdirs if d.endswith(f"_ep{best_ep+1}")), None)
+                if match:
+                    model_path = os.path.join(model_path, match)
+                    logger.info(f"Selected Best Model: {model_path} (Loss: {min_loss:.6f})")
+                else:
+                    logger.error("Could not locate best model folder. Using provided path.")
+        else:
+            logger.warning("Could not determine best epoch from logs. Using provided path.")
+
+    logger.info(f"--- Starting Evaluation ---")
+    logger.info(f"Model: {model_path}")
+    logger.info(f"Data: {data_path}")
+    logger.info(f"Min Tokens: {min_tokens}")
 
     inference = JTransInference(model_path)
     test_files = glob.glob(f"{data_path}/*.txt")
     
     if not test_files:
-        print("No test files found!")
+        logger.error("No test files found!")
         return
 
-    print(f"Building Database from {len(test_files)} files...")
+    #Build Function Database
+    logger.info(f"Building Database from {len(test_files)} files...")
     
     # Structure: [ {'emb': vec, 'func_name': str, 'file': str}, ... ]
     db = []
@@ -47,7 +74,7 @@ def calculate_metrics():
         func_embs = inference.get_function_embeddings(fpath, min_tokens=min_tokens)
         
         for item in func_embs:
-            # We store the Function Name and the Filename (Compiler/Opt config)
+            # store the Function Name and the Filename (Compiler/Opt config)
             db.append({
                 "vec": item["embedding"],
                 "func_name": item["name"],
@@ -56,24 +83,18 @@ def calculate_metrics():
             })
 
     if not db:
-        print("No valid functions found (check min_tokens filter).")
+        logger.warning("No valid functions found (check min_tokens filter).")
         return
 
-    print(f"Database built. Total Functions: {len(db)}")
+    logger.info(f"Database built. Total Functions: {len(db)}")
     
-    print("Running Similarity Search...")
+    # Similarity Search
+    logger.info("Running Similarity Search...")
     
     k_values = cfg.get("k_values", [1, 5, 10])
     recall_k = {k: [] for k in k_values}
     mrr_list = []
     ndcg_list = []
-    
-    # For every function in the DB, treat it as a Query
-    # The "Ground Truth" are other functions in the DB with the SAME NAME but DIFFERENT FILE
-    
-    # Optimization: Use Matrix Operations
-    # But if DB is huge (>50k), we might crash memory. 
-    # Let's do batch processing or per-query loops if pool_size is active.
     
     all_vecs = np.array([d["vec"] for d in db])
     
@@ -82,53 +103,38 @@ def calculate_metrics():
         query_name = query["func_name"]
         query_file = query["file"]
         
-        # Define Ground Truths: Same Function Name, Different File
-        # We need indices of positive matches
+        # Ground Truths: Same Function Name, Different File
         pos_indices = [
             idx for idx, candidate in enumerate(db)
             if candidate["func_name"] == query_name and candidate["file"] != query_file
         ]
         
         if not pos_indices:
-            # If a function exists only in one file, we can't evaluate retrieval. Skip.
+            # If a function exists only in one file, Skip.
             continue
             
         # Select Candidates (Pool)
         if pool_size > 0 and pool_size < len(db):
             # Sample Random Negatives
-            # We must include the positives + random negatives
             neg_indices = [idx for idx in range(len(db)) if idx not in pos_indices and idx != i]
             
-            # If not enough negatives, take all
             sample_size = min(len(neg_indices), pool_size)
             sampled_neg_indices = random.sample(neg_indices, sample_size)
             
-            # Final Pool Indices
             pool_indices = pos_indices + sampled_neg_indices
         else:
             # Full Search
             pool_indices = [idx for idx in range(len(db)) if idx != i]
             
-        # Calculate Cosine Similarity against Pool
+        # Cosine Similarity against Pool
         pool_vecs = all_vecs[pool_indices]
         sims = cosine_similarity(query_vec, pool_vecs)[0] # Shape: [PoolSize]
         
-        # We need to map back which index in `sims` corresponds to a positive match
-        # The first `len(pos_indices)` elements in `pool_indices` are our positives.
-        
+
         # Sort by similarity (High to Low)
         sorted_indices_local = np.argsort(sims)[::-1]
         
-        # Where did our positives land?
-        # In our `pool_indices`, the positives are at indices 0, 1, ... len(pos_indices)-1
-        # Let's check the rank of any of these "Positive Local Indices"
-        
-        # Convert local sorted indices to "Is Positive?" boolean array
-        # Optimization logic:
-        # pool_indices structure: [Pos1, Pos2, Neg1, Neg2, Neg3...]
-        # Local Index 0 -> Pos1
-        # Local Index 1 -> Pos2
-        
+
         is_hit_array = [
             1 if (sorted_idx < len(pos_indices)) else 0 
             for sorted_idx in sorted_indices_local
@@ -174,28 +180,25 @@ def calculate_metrics():
 
     # --- REPORTING ---
     if not mrr_list:
-        print("No queries had valid ground truths for evaluation.")
+        logger.warning("No queries had valid ground truths for evaluation.")
         return
 
     avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
     avg_mrr = np.mean(mrr_list)
     avg_ndcg = np.mean(ndcg_list)
 
-    print("\n=== EVALUATION RESULTS ===")
-    print(f"Model: {model_path}")
+    logger.info("\n=== EVALUATION RESULTS ===")
+    logger.info(f"Model: {model_path}")
     for k, val in avg_recall.items():
-        print(f"Recall@{k}:  {val:.4f}")
-    print(f"MRR:        {avg_mrr:.4f}")
-    print(f"nDCG@10:    {avg_ndcg:.4f}")
-    print("==========================\n")
+        logger.info(f"Recall@{k}:  {val:.4f}")
+    logger.info(f"MRR:        {avg_mrr:.4f}")
+    logger.info(f"nDCG@10:    {avg_ndcg:.4f}")
+    logger.info("==========================\n")
 
-    # Save CSV
     csv_filename = cfg.get("output_csv", "evaluation_results.csv")
     
-    # Logic: Model Path is usually ".../ExperimentName/bert_model_epX"
-    # We want ".../ExperimentName/results/csv_filename"
     
-    experiment_dir = os.path.dirname(model_path) # Up one level -> .../ExperimentName
+    experiment_dir = os.path.dirname(model_path)
     results_dir = os.path.join(experiment_dir, "results")
     os.makedirs(results_dir, exist_ok=True)
     
@@ -205,14 +208,13 @@ def calculate_metrics():
     row = [model_path] + [avg_recall[k] for k in k_values] + [avg_mrr, avg_ndcg]
     
     try:
-        write_header = not os.path.exists(full_csv_path)
-        with open(full_csv_path, mode="a", newline="", encoding="utf-8") as f:
+        with open(full_csv_path, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            if write_header: writer.writerow(header)
+            writer.writerow(header)
             writer.writerow(row)
-        print(f"Saved results to: {full_csv_path}")
+        logger.info(f"Saved results to: {full_csv_path}")
     except Exception as e:
-        print(f"Error saving CSV: {e}")
+        logger.error(f"Error saving CSV: {e}")
 
 if __name__ == "__main__":
     calculate_metrics()
