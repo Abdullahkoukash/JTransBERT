@@ -13,11 +13,46 @@ from .utils import setup_logger
 logger = setup_logger("Evaluate")
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "inference_config.yaml")
 
+
+def parse_filename(filename):
+    """
+    Parse filename to extract metadata for cross-compiler evaluation.
+    Expected format: x64-clang-3.5-O0_clamconf.asm.txt
+    
+    Returns: (arch, compiler, opt, binary_name) or None if parsing fails
+    """
+    try:
+        # Remove extensions: .asm.txt or .txt
+        base = filename.replace(".asm.txt", "").replace(".txt", "")
+        
+        # Split by underscore: ['x64-clang-3.5-O0', 'clamconf']
+        parts = base.split("_")
+        if len(parts) < 2:
+            return None
+            
+        binary_name = parts[-1]  # e.g., 'clamconf'
+        prefix = "_".join(parts[:-1])  # e.g., 'x64-clang-3.5-O0'
+        
+        # Split prefix by dash: ['x64', 'clang', '3.5', 'O0']
+        prefix_parts = prefix.split("-")
+        if len(prefix_parts) < 3:
+            return None
+        
+        arch = prefix_parts[0]  # e.g., 'x64'
+        compiler = prefix_parts[1]  # e.g., 'clang' or 'gcc'
+        opt = prefix_parts[-1]  # e.g., 'O0', 'O1', 'O2', 'O3'
+        
+        return (arch, compiler, opt, binary_name)
+    except Exception:
+        return None
+
+
 def load_config():
     if not os.path.exists(CONFIG_PATH):
         raise FileNotFoundError(f"Config not found: {CONFIG_PATH}")
     with open(CONFIG_PATH, "r") as f:
         return yaml.safe_load(f)
+
 
 def calculate_metrics():
     cfg = load_config()
@@ -25,15 +60,17 @@ def calculate_metrics():
     data_path = cfg["data_path"]
     min_tokens = cfg.get("min_func_tokens", 10)
     pool_size = cfg.get("pool_size", -1)
-    
+
     # Auto-select best model from tensorboard logs
     runs_dir = os.path.join(model_path, "runs")
     if os.path.exists(runs_dir):
-        logger.info(f"Detected Experiment Root at {model_path}. Auto-selecting best model...")
+        logger.info(
+            f"Detected Experiment Root at {model_path}. Auto-selecting best model..."
+        )
         best_ep, min_loss = find_best_epoch(runs_dir)
-        
-        if best_ep is not None:            
-            auto_path = os.path.join(model_path, f"bert_model_ep{best_ep+1}")
+
+        if best_ep is not None:
+            auto_path = os.path.join(model_path, f"bert_model_ep{best_ep + 1}")
             if os.path.exists(auto_path):
                 logger.info(f"Selected: {auto_path} (Loss: {min_loss:.6f})")
                 model_path = auto_path
@@ -49,25 +86,43 @@ def calculate_metrics():
 
     inference = InferencePipeline(model_path)
     test_files = sorted(glob.glob(f"{data_path}/*.txt"))
-    
+
     if not test_files:
         logger.error("No test files found!")
         return
 
     logger.info(f"Building Database from {len(test_files)} files...")
-    
+
     db = []
+    skipped_files = 0
     for fpath in tqdm(test_files, desc="Processing Files"):
         filename = os.path.basename(fpath)
-        func_embs = inference.get_function_embeddings(fpath, min_tokens=min_tokens)
+        parsed = parse_filename(filename)
         
+        if parsed is None:
+            logger.warning(f"Could not parse filename: {filename}, skipping...")
+            skipped_files += 1
+            continue
+            
+        arch, compiler, opt, binary_name = parsed
+        func_embs = inference.get_function_embeddings(fpath, min_tokens=min_tokens)
+
         for item in func_embs:
-            db.append({
-                "vec": item["embedding"],
-                "func_name": item["name"],
-                "file": filename,
-                "full_id": f"{filename}::{item['name']}"
-            })
+            db.append(
+                {
+                    "vec": item["embedding"],
+                    "func_name": item["name"],
+                    "file": filename,
+                    "arch": arch,
+                    "compiler": compiler,
+                    "opt": opt,
+                    "binary": binary_name,
+                    "full_id": f"{filename}::{item['name']}",
+                }
+            )
+
+    if skipped_files > 0:
+        logger.info(f"Skipped {skipped_files} files due to unparseable filenames")
 
     if not db:
         logger.warning("No valid functions found (check min_tokens filter)")
@@ -75,59 +130,75 @@ def calculate_metrics():
 
     logger.info(f"Database built. Total Functions: {len(db)}")
     logger.info("Running Similarity Search...")
-    
+
     k_values = cfg.get("k_values", [1, 5, 10])
     recall_k = {k: [] for k in k_values}
     mrr_list = []
     ndcg_list = []
-    
+
     all_vecs = np.array([d["vec"] for d in db])
-    
+
     for i, query in enumerate(tqdm(db, desc="Evaluating")):
         query_vec = query["vec"].reshape(1, -1)
         query_name = query["func_name"]
-        query_file = query["file"]
-        
-        # Ground truth: same function name, different file
+        query_arch = query["arch"]
+        query_compiler = query["compiler"]
+        query_opt = query["opt"]
+        query_binary = query["binary"]
+
+        # Ground truth: same function, same arch, same opt, same binary, DIFFERENT compiler
         pos_indices = [
-            idx for idx, c in enumerate(db)
-            if c["func_name"] == query_name and c["file"] != query_file
+            idx
+            for idx, c in enumerate(db)
+            if c["func_name"] == query_name
+            and c["arch"] == query_arch
+            and c["opt"] == query_opt
+            and c["binary"] == query_binary
+            and c["compiler"] != query_compiler
         ]
-        
+
         if not pos_indices:
             continue
-            
+
         # Build candidate pool
         if pool_size > 0 and pool_size < len(db):
-            neg_indices = [idx for idx in range(len(db)) if idx not in pos_indices and idx != i]
+            neg_indices = [
+                idx for idx in range(len(db)) if idx not in pos_indices and idx != i
+            ]
             sample_size = min(len(neg_indices), pool_size)
             pool_indices = pos_indices + random.sample(neg_indices, sample_size)
         else:
             pool_indices = [idx for idx in range(len(db)) if idx != i]
-            
+
         pool_vecs = all_vecs[pool_indices]
         sims = cosine_similarity(query_vec, pool_vecs)[0]
-        
+
         # Sort by score (desc), then index (asc) for determinism
         sorted_indices_local = np.lexsort((np.arange(len(sims)), -sims))
-        
+
         pos_set = set(pos_indices)
-        is_hit = [1 if pool_indices[idx] in pos_set else 0 for idx in sorted_indices_local]
-        
+        is_hit = [
+            1 if pool_indices[idx] in pos_set else 0 for idx in sorted_indices_local
+        ]
+
         # Recall@K
         for k in k_values:
             recall_k[k].append(1 if sum(is_hit[:k]) > 0 else 0)
-            
+
         # MRR
         try:
             first_hit_rank = is_hit.index(1) + 1
             mrr_list.append(1.0 / first_hit_rank)
         except ValueError:
             mrr_list.append(0.0)
-            
+
         # nDCG@10
         k_ndcg = 10
-        dcg = sum(1.0 / np.log2(idx + 2) for idx, rel in enumerate(is_hit[:k_ndcg]) if rel == 1)
+        dcg = sum(
+            1.0 / np.log2(idx + 2)
+            for idx, rel in enumerate(is_hit[:k_ndcg])
+            if rel == 1
+        )
         num_pos = min(len(pos_indices), k_ndcg)
         idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
         ndcg_list.append(dcg / idcg if idcg > 0 else 0.0)
@@ -152,11 +223,13 @@ def calculate_metrics():
     experiment_dir = os.path.dirname(model_path)
     results_dir = os.path.join(experiment_dir, "results")
     os.makedirs(results_dir, exist_ok=True)
-    
-    csv_path = os.path.join(results_dir, cfg.get("output_csv", "evaluation_results.csv"))
+
+    csv_path = os.path.join(
+        results_dir, cfg.get("output_csv", "evaluation_results.csv")
+    )
     header = ["Model"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
     row = [model_path] + [avg_recall[k] for k in k_values] + [avg_mrr, avg_ndcg]
-    
+
     try:
         with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
@@ -165,6 +238,7 @@ def calculate_metrics():
         logger.info(f"Saved results to: {csv_path}")
     except Exception as e:
         logger.error(f"Error saving CSV: {e}")
+
 
 if __name__ == "__main__":
     calculate_metrics()
