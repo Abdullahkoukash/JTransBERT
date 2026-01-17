@@ -40,4 +40,4 @@ env/
 .DS_Store
 Thumbs.db
 
-binAI/MLM_JTRANS_OPT
+binAI/MLM_JTRANS_OPTLOCAL_*

@@ -28,10 +28,7 @@ class BinaryDataset(Dataset):
         self.norm = AssemblyNormalizer()
         vocab = tokenizer.get_vocab()
         
-        # --- SPEED OPTIMIZATION: BOOLEAN MASK ---
-        # We create a mask of vocabulary length.
-        # self.is_jump_token[id] is True if id is a Jump-Token.
-        # This allows O(1) lookup instead of expensive "torch.isin"
+        # SPEED OPTIMIZATION: BOOLEAN MASK
         self.vocab_size = len(tokenizer)
         self.is_jump_token = torch.zeros(self.vocab_size, dtype=torch.bool)
         
@@ -64,23 +61,15 @@ class BinaryDataset(Dataset):
 
         # --- JTP LOGIC ---
         if self.use_jtrans:
-            # We rely on strict preprocessing:
-            # labels_jtp != -100 is only set where [JUMP_x] actually was.
-            
-            # --- SAFETY CLAMP (Fix for NaN issue) ---
-            # User might change MAX_LEN to 128, but data might have targets > 128.
-            # Convert such targets to -100 to avoid IndexErrors or Instability.
             invalid_mask = (labels_jtp >= self.max_len) | (labels_jtp < -100)
             if invalid_mask.any():
-                # print(f"DEBUG: Masking {invalid_mask.sum()} invalid JTP labels (idx >= {self.max_len})")
                 labels_jtp[invalid_mask] = -100
 
             jtp_indices = (labels_jtp != -100)
             
             if self.deterministic:
-                # Deterministic means: Same masking every time (Seeded), but still 50% probability!
                 g = torch.Generator()
-                g.manual_seed(int(idx)) # Use sample index as seed
+                g.manual_seed(int(idx))
                 rand_matrix = torch.rand(input_ids.shape, generator=g)
                 
                 mask_cond = jtp_indices & (rand_matrix < self.jtp_prob)
@@ -94,8 +83,7 @@ class BinaryDataset(Dataset):
         else:
             labels_jtp[:] = -100
 
-        # --- MLM MASKING (OPTIMIZED) ---
-        # --- MLM MASKING (OPTIMIZED) ---
+        # --- MLM MASKING ---
         labels_mlm = input_ids.clone()
         
         if self.enable_mlm:
@@ -107,9 +95,6 @@ class BinaryDataset(Dataset):
                            (input_ids == self.sep_token_id) | \
                            (input_ids == self.loc_token_id)
             
-            # 2. PROTECT JUMP TOKENS (FAST LOOKUP)
-            # Use boolean mask for direct lookup
-            # input_ids serves as index for the mask
             jump_protection = self.is_jump_token[input_ids]
             special_mask = special_mask | jump_protection
             
@@ -117,20 +102,28 @@ class BinaryDataset(Dataset):
     
             if self.deterministic:
                 g = torch.Generator()
-                g.manual_seed(idx)
+                g.manual_seed(idx) # Seed by sample index
                 masked_indices = torch.bernoulli(prob_matrix, generator=g).bool()
+                labels_mlm[~masked_indices] = -100 # <--- FIX ADDED
+                
+                # Standard BERT Masking (Deterministic)
+                indices_replaced = torch.bernoulli(torch.full(labels_mlm.shape, 0.8), generator=g).bool() & masked_indices
+                input_ids[indices_replaced] = self.mask_token_id
+                
+                indices_random = torch.bernoulli(torch.full(labels_mlm.shape, 0.5), generator=g).bool() & masked_indices & ~indices_replaced
+                random_words = torch.randint(len(self.tokenizer), labels_mlm.shape, dtype=torch.long, generator=g)
+                input_ids[indices_random] = random_words[indices_random]
             else:
                 masked_indices = torch.bernoulli(prob_matrix).bool()
-    
-            labels_mlm[~masked_indices] = -100
-            
-            # Standard BERT Masking
-            indices_replaced = torch.bernoulli(torch.full(labels_mlm.shape, 0.8)).bool() & masked_indices
-            input_ids[indices_replaced] = self.mask_token_id
-            
-            indices_random = torch.bernoulli(torch.full(labels_mlm.shape, 0.5)).bool() & masked_indices & ~indices_replaced
-            random_words = torch.randint(len(self.tokenizer), labels_mlm.shape, dtype=torch.long)
-            input_ids[indices_random] = random_words[indices_random]
+                labels_mlm[~masked_indices] = -100
+
+                # Standard BERT Masking (Random)
+                indices_replaced = torch.bernoulli(torch.full(labels_mlm.shape, 0.8)).bool() & masked_indices
+                input_ids[indices_replaced] = self.mask_token_id
+                
+                indices_random = torch.bernoulli(torch.full(labels_mlm.shape, 0.5)).bool() & masked_indices & ~indices_replaced
+                random_words = torch.randint(len(self.tokenizer), labels_mlm.shape, dtype=torch.long)
+                input_ids[indices_random] = random_words[indices_random]
         else:
             # If MLM is disabled: No masking, labels set to -100
             labels_mlm[:] = -100

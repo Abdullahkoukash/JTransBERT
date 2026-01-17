@@ -1,6 +1,19 @@
 # src/utils.py
 import re
 import logging
+import random
+import numpy as np
+import torch
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+    #deterministic behavior for cuDNN
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 def setup_logger(name, log_file=None):
@@ -40,13 +53,11 @@ class AssemblyNormalizer:
             "loopne",
         }
 
-        # --- STANDARD: UPPERCASE ---
         self.TOK_LOC = "[LOC]"
         self.TOK_CONST = "[CONST]"
         self.TOK_STR = "[STR]"
         self.TOK_FUNC = "[FUNC]"
 
-        # Jumps also uppercase: [JUMP_0], [JUMP_1]...
         self.JUMP_TOKENS = [f"[JUMP_{i}]" for i in range(num_jump_classes)]
 
         self.ALL_SPECIAL_TOKENS = [
@@ -63,8 +74,6 @@ class AssemblyNormalizer:
 
     def _clean_basics(self, text):
         text = text.lower()
-
-        # Ex: "mov rax, [rbx]" -> "mov rax  rbx "
         text = text.replace("[", " ").replace("]", " ")
 
         for char in [",", "+", "*", ":", "(", ")"]:
