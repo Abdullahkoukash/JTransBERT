@@ -4,8 +4,9 @@ import csv
 import yaml
 import numpy as np
 import random
+import torch
+import torch.nn.functional as F
 from tqdm import tqdm
-from sklearn.metrics.pairwise import cosine_similarity
 from .inference import InferencePipeline
 from .analyze_tensorboard import find_best_epoch
 from .utils import setup_logger
@@ -136,7 +137,11 @@ def calculate_metrics():
     mrr_list = []
     ndcg_list = []
 
-    all_vecs = np.array([d["vec"] for d in db])
+    # GPU acceleration for cosine similarity
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    logger.info(f"Using {device} for similarity computation")
+    all_vecs = torch.tensor(np.array([d["vec"] for d in db]), dtype=torch.float32, device=device)
+    all_vecs = F.normalize(all_vecs, p=2, dim=1)  # Pre-normalize for faster cosine sim
 
     for i, query in enumerate(tqdm(db, desc="Evaluating")):
         query_vec = query["vec"].reshape(1, -1)
@@ -171,7 +176,8 @@ def calculate_metrics():
             pool_indices = [idx for idx in range(len(db)) if idx != i]
 
         pool_vecs = all_vecs[pool_indices]
-        sims = cosine_similarity(query_vec, pool_vecs)[0]
+        query_tensor = all_vecs[i:i+1]  # Already normalized
+        sims = (query_tensor @ pool_vecs.T).squeeze(0).cpu().numpy()  # Dot product = cosine sim for normalized vecs
 
         # Sort by score (desc), then index (asc) for determinism
         sorted_indices_local = np.lexsort((np.arange(len(sims)), -sims))
