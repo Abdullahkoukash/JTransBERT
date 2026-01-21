@@ -130,121 +130,124 @@ def calculate_metrics():
         return
 
     logger.info(f"Database built. Total Functions: {len(db)}")
-    logger.info("Running Similarity Search...")
 
     k_values = cfg.get("k_values", [1, 5, 10])
-    recall_k = {k: [] for k in k_values}
-    mrr_list = []
-    ndcg_list = []
-
+    
+    # Support both single pool_size and list of pool_sizes
+    pool_sizes = cfg.get("pool_sizes", None)
+    if pool_sizes is None:
+        pool_sizes = [cfg.get("pool_size", -1)]
+    
     # GPU acceleration for cosine similarity
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info(f"Using {device} for similarity computation")
     all_vecs = torch.tensor(np.array([d["vec"] for d in db]), dtype=torch.float32, device=device)
     all_vecs = F.normalize(all_vecs, p=2, dim=1)  # Pre-normalize for faster cosine sim
 
-    for i, query in enumerate(tqdm(db, desc="Evaluating")):
-        query_vec = query["vec"].reshape(1, -1)
-        query_name = query["func_name"]
-        query_arch = query["arch"]
-        query_compiler = query["compiler"]
-        query_opt = query["opt"]
-        query_binary = query["binary"]
-
-        # Ground truth: same function, same arch, same opt, same binary, DIFFERENT compiler
+    # Pre-compute ground truth indices for each query (reusable across pool sizes)
+    logger.info("Pre-computing ground truth indices...")
+    gt_cache = []
+    for i, query in enumerate(db):
         pos_indices = [
-            idx
-            for idx, c in enumerate(db)
-            if c["func_name"] == query_name
-            and c["arch"] == query_arch
-            and c["opt"] == query_opt
-            and c["binary"] == query_binary
-            and c["compiler"] != query_compiler
+            idx for idx, c in enumerate(db)
+            if c["func_name"] == query["func_name"]
+            and c["arch"] == query["arch"]
+            and c["opt"] == query["opt"]
+            and c["binary"] == query["binary"]
+            and c["compiler"] != query["compiler"]
         ]
+        gt_cache.append(pos_indices)
 
-        if not pos_indices:
+    # Results storage for all pool sizes
+    all_results = []
+
+    for pool_size in pool_sizes:
+        logger.info(f"\n--- Evaluating with pool_size={pool_size} ---")
+        
+        recall_k = {k: [] for k in k_values}
+        mrr_list = []
+        ndcg_list = []
+
+        for i, query in enumerate(tqdm(db, desc=f"Pool={pool_size}")):
+            pos_indices = gt_cache[i]
+            if not pos_indices:
+                continue
+
+            # Build candidate pool
+            if pool_size > 0 and pool_size < len(db):
+                neg_indices = [idx for idx in range(len(db)) if idx not in pos_indices and idx != i]
+                sample_size = min(len(neg_indices), pool_size)
+                pool_indices = pos_indices + random.sample(neg_indices, sample_size)
+            else:
+                pool_indices = [idx for idx in range(len(db)) if idx != i]
+
+            pool_vecs = all_vecs[pool_indices]
+            query_tensor = all_vecs[i:i+1]
+            sims = (query_tensor @ pool_vecs.T).squeeze(0).cpu().numpy()
+
+            sorted_indices_local = np.lexsort((np.arange(len(sims)), -sims))
+            pos_set = set(pos_indices)
+            is_hit = [1 if pool_indices[idx] in pos_set else 0 for idx in sorted_indices_local]
+
+            # Recall@K
+            for k in k_values:
+                recall_k[k].append(1 if sum(is_hit[:k]) > 0 else 0)
+
+            # MRR
+            try:
+                first_hit_rank = is_hit.index(1) + 1
+                mrr_list.append(1.0 / first_hit_rank)
+            except ValueError:
+                mrr_list.append(0.0)
+
+            # nDCG@10
+            k_ndcg = 10
+            dcg = sum(1.0 / np.log2(idx + 2) for idx, rel in enumerate(is_hit[:k_ndcg]) if rel == 1)
+            num_pos = min(len(pos_indices), k_ndcg)
+            idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
+            ndcg_list.append(dcg / idcg if idcg > 0 else 0.0)
+
+        if not mrr_list:
+            logger.warning(f"No queries had valid ground truths for pool_size={pool_size}")
             continue
 
-        # Build candidate pool
-        if pool_size > 0 and pool_size < len(db):
-            neg_indices = [
-                idx for idx in range(len(db)) if idx not in pos_indices and idx != i
-            ]
-            sample_size = min(len(neg_indices), pool_size)
-            pool_indices = pos_indices + random.sample(neg_indices, sample_size)
-        else:
-            pool_indices = [idx for idx in range(len(db)) if idx != i]
+        avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
+        avg_mrr = np.mean(mrr_list)
+        avg_ndcg = np.mean(ndcg_list)
 
-        pool_vecs = all_vecs[pool_indices]
-        query_tensor = all_vecs[i:i+1]  # Already normalized
-        sims = (query_tensor @ pool_vecs.T).squeeze(0).cpu().numpy()  # Dot product = cosine sim for normalized vecs
+        logger.info(f"=== Results (pool_size={pool_size}) ===")
+        for k, val in avg_recall.items():
+            logger.info(f"Recall@{k}:  {val:.4f}")
+        logger.info(f"MRR:        {avg_mrr:.4f}")
+        logger.info(f"nDCG@10:    {avg_ndcg:.4f}")
 
-        # Sort by score (desc), then index (asc) for determinism
-        sorted_indices_local = np.lexsort((np.arange(len(sims)), -sims))
+        all_results.append({
+            "pool_size": pool_size,
+            **{f"Recall@{k}": avg_recall[k] for k in k_values},
+            "MRR": avg_mrr,
+            "nDCG@10": avg_ndcg
+        })
 
-        pos_set = set(pos_indices)
-        is_hit = [
-            1 if pool_indices[idx] in pos_set else 0 for idx in sorted_indices_local
-        ]
-
-        # Recall@K
-        for k in k_values:
-            recall_k[k].append(1 if sum(is_hit[:k]) > 0 else 0)
-
-        # MRR
-        try:
-            first_hit_rank = is_hit.index(1) + 1
-            mrr_list.append(1.0 / first_hit_rank)
-        except ValueError:
-            mrr_list.append(0.0)
-
-        # nDCG@10
-        k_ndcg = 10
-        dcg = sum(
-            1.0 / np.log2(idx + 2)
-            for idx, rel in enumerate(is_hit[:k_ndcg])
-            if rel == 1
-        )
-        num_pos = min(len(pos_indices), k_ndcg)
-        idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
-        ndcg_list.append(dcg / idcg if idcg > 0 else 0.0)
-
-    if not mrr_list:
-        logger.warning("No queries had valid ground truths")
-        return
-
-    avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
-    avg_mrr = np.mean(mrr_list)
-    avg_ndcg = np.mean(ndcg_list)
-
-    logger.info("\n=== EVALUATION RESULTS ===")
-    logger.info(f"Model: {model_path}")
-    for k, val in avg_recall.items():
-        logger.info(f"Recall@{k}:  {val:.4f}")
-    logger.info(f"MRR:        {avg_mrr:.4f}")
-    logger.info(f"nDCG@10:    {avg_ndcg:.4f}")
-    logger.info("==========================\n")
-
-    # Save results
+    # Save combined results
     experiment_dir = os.path.dirname(model_path)
     results_dir = os.path.join(experiment_dir, "results")
     os.makedirs(results_dir, exist_ok=True)
 
-    csv_path = os.path.join(
-        results_dir, cfg.get("output_csv", "evaluation_results.csv")
-    )
-    header = ["Model"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
-    row = [model_path] + [avg_recall[k] for k in k_values] + [avg_mrr, avg_ndcg]
+    csv_path = os.path.join(results_dir, cfg.get("output_csv", "evaluation_results.csv"))
+    header = ["Model", "PoolSize"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
 
     try:
         with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(header)
-            writer.writerow(row)
-        logger.info(f"Saved results to: {csv_path}")
+            for res in all_results:
+                row = [model_path, res["pool_size"]] + [res[f"Recall@{k}"] for k in k_values] + [res["MRR"], res["nDCG@10"]]
+                writer.writerow(row)
+        logger.info(f"\nSaved all results to: {csv_path}")
     except Exception as e:
         logger.error(f"Error saving CSV: {e}")
 
 
 if __name__ == "__main__":
     calculate_metrics()
+
