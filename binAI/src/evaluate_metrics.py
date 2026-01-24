@@ -166,7 +166,7 @@ def calculate_metrics():
         
         recall_k = {k: [] for k in k_values}
         mrr_list = []
-        ndcg_list = []
+        ndcg_k = {10: [], 100: [], "All": []}
 
         for i, query in enumerate(tqdm(db, desc=f"Pool={pool_size}")):
             pos_indices = gt_cache[i]
@@ -200,12 +200,17 @@ def calculate_metrics():
             except ValueError:
                 mrr_list.append(0.0)
 
-            # nDCG@10
-            k_ndcg = 10
-            dcg = sum(1.0 / np.log2(idx + 2) for idx, rel in enumerate(is_hit[:k_ndcg]) if rel == 1)
-            num_pos = min(len(pos_indices), k_ndcg)
-            idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
-            ndcg_list.append(dcg / idcg if idcg > 0 else 0.0)
+            # nDCG@K Helper
+            def compute_ndcg(k_val):
+                dcg = sum(1.0 / np.log2(idx + 2) for idx, rel in enumerate(is_hit[:k_val]) if rel == 1)
+                num_pos = min(len(pos_indices), k_val)
+                idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
+                return dcg / idcg if idcg > 0 else 0.0
+
+            # Compute nDCG for 10, 100, and All
+            ndcg_k[10].append(compute_ndcg(10))
+            ndcg_k[100].append(compute_ndcg(100))
+            ndcg_k["All"].append(compute_ndcg(len(is_hit)))
 
         if not mrr_list:
             logger.warning(f"No queries had valid ground truths for pool_size={pool_size}")
@@ -213,19 +218,20 @@ def calculate_metrics():
 
         avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
         avg_mrr = np.mean(mrr_list)
-        avg_ndcg = np.mean(ndcg_list)
+        avg_ndcg = {k: np.mean(v) for k, v in ndcg_k.items()}
 
         logger.info(f"=== Results (pool_size={pool_size}) ===")
         for k, val in avg_recall.items():
             logger.info(f"Recall@{k}:  {val:.4f}")
         logger.info(f"MRR:        {avg_mrr:.4f}")
-        logger.info(f"nDCG@10:    {avg_ndcg:.4f}")
+        for k, val in avg_ndcg.items():
+            logger.info(f"nDCG@{k}:    {val:.4f}")
 
         all_results.append({
             "pool_size": pool_size,
             **{f"Recall@{k}": avg_recall[k] for k in k_values},
             "MRR": avg_mrr,
-            "nDCG@10": avg_ndcg
+            **{f"nDCG@{k}": avg_ndcg[k] for k in avg_ndcg}
         })
 
     # Save combined results
@@ -234,14 +240,22 @@ def calculate_metrics():
     os.makedirs(results_dir, exist_ok=True)
 
     csv_path = os.path.join(results_dir, cfg.get("output_csv", "evaluation_results.csv"))
-    header = ["Model", "PoolSize"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10"]
+    header = ["Model", "PoolSize"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10", "nDCG@100", "nDCG@All"]
 
     try:
         with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(header)
             for res in all_results:
-                row = [model_path, res["pool_size"]] + [res[f"Recall@{k}"] for k in k_values] + [res["MRR"], res["nDCG@10"]]
+                row = [
+                    model_path, 
+                    res["pool_size"]
+                ] + [res[f"Recall@{k}"] for k in k_values] + [
+                    res["MRR"], 
+                    res["nDCG@10"], 
+                    res["nDCG@100"], 
+                    res["nDCG@All"]
+                ]
                 writer.writerow(row)
         logger.info(f"\nSaved all results to: {csv_path}")
     except Exception as e:
