@@ -6,7 +6,8 @@ output_csv: "evaluation_results.csv"
 min_func_tokens: 16 
 
 # Search Optimization
-pool_size: -1     # Compare each query against N random candidates (-1 for FULL dataset search)
+pool_sizes: [2, 10, 32, 128, 512, 1000, 10000, -1] 
 batch_size: 512  
 
 k_values: [1, 5, 10]
+ndcg_k: [10, 100, -1]  # -1 means "All" (entire ranked list)

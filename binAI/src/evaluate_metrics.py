@@ -130,8 +130,9 @@ def calculate_metrics():
         return
 
     logger.info(f"Database built. Total Functions: {len(db)}")
-
+    
     k_values = cfg.get("k_values", [1, 5, 10])
+    ndcg_k_config = cfg.get("ndcg_k", [10])  # Default to nDCG@10 if not specified
     
     # Support both single pool_size and list of pool_sizes
     pool_sizes = cfg.get("pool_sizes", None)
@@ -166,7 +167,8 @@ def calculate_metrics():
         
         recall_k = {k: [] for k in k_values}
         mrr_list = []
-        ndcg_k = {10: [], 100: [], "All": []}
+        # Support dynamic nDCG K values. Map -1 to "All" string key.
+        ndcg_storage = {k if k != -1 else "All": [] for k in ndcg_k_config}
 
         for i, query in enumerate(tqdm(db, desc=f"Pool={pool_size}")):
             pos_indices = gt_cache[i]
@@ -207,10 +209,12 @@ def calculate_metrics():
                 idcg = sum(1.0 / np.log2(idx + 2) for idx in range(num_pos))
                 return dcg / idcg if idcg > 0 else 0.0
 
-            # Compute nDCG for 10, 100, and All
-            ndcg_k[10].append(compute_ndcg(10))
-            ndcg_k[100].append(compute_ndcg(100))
-            ndcg_k["All"].append(compute_ndcg(len(is_hit)))
+            # Compute configured nDCG metrics
+            for k in ndcg_k_config:
+                if k == -1:
+                    ndcg_storage["All"].append(compute_ndcg(len(is_hit)))
+                else:
+                    ndcg_storage[k].append(compute_ndcg(k))
 
         if not mrr_list:
             logger.warning(f"No queries had valid ground truths for pool_size={pool_size}")
@@ -218,7 +222,7 @@ def calculate_metrics():
 
         avg_recall = {k: np.mean(v) for k, v in recall_k.items()}
         avg_mrr = np.mean(mrr_list)
-        avg_ndcg = {k: np.mean(v) for k, v in ndcg_k.items()}
+        avg_ndcg = {k: np.mean(v) for k, v in ndcg_storage.items()}
 
         logger.info(f"=== Results (pool_size={pool_size}) ===")
         for k, val in avg_recall.items():
@@ -240,7 +244,13 @@ def calculate_metrics():
     os.makedirs(results_dir, exist_ok=True)
 
     csv_path = os.path.join(results_dir, cfg.get("output_csv", "evaluation_results.csv"))
-    header = ["Model", "PoolSize"] + [f"Recall@{k}" for k in k_values] + ["MRR", "nDCG@10", "nDCG@100", "nDCG@All"]
+    
+    # Dynamic header based on config
+    ndcg_keys = sorted([k for k in ndcg_k_config if k != -1])
+    if -1 in ndcg_k_config: 
+        ndcg_keys.append("All")
+        
+    header = ["Model", "PoolSize"] + [f"Recall@{k}" for k in k_values] + ["MRR"] + [f"nDCG@{k}" for k in ndcg_keys]
 
     try:
         with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
@@ -251,11 +261,8 @@ def calculate_metrics():
                     model_path, 
                     res["pool_size"]
                 ] + [res[f"Recall@{k}"] for k in k_values] + [
-                    res["MRR"], 
-                    res["nDCG@10"], 
-                    res["nDCG@100"], 
-                    res["nDCG@All"]
-                ]
+                    res["MRR"]] + [res[f"nDCG@{k}"] for k in ndcg_keys]
+                
                 writer.writerow(row)
         logger.info(f"\nSaved all results to: {csv_path}")
     except Exception as e:
