@@ -1,42 +1,6 @@
-# binary-BERT
+# JTransBERT (JTrans-based Binary Code Similarity Detection)
+
+This repository contains the implementation of a BERT-based model for **Binary Code Similarity Detection (BCSD)**, inspired by the JTrans architecture (Jump-Aware Transformer for Binary Code Similarity Detection). 
 
 
-### Step 1: Create environment without Pip
-```bash
-python3 -m venv venv --without-pip
-
-```
-### Step 2: Activate environment
-
-```bash
-source venv/bin/activate
-
-```
-### Step 3: Manually install Pip
-```bash
-wget https://bootstrap.pypa.io/get-pip.py
-
-```
-```bash
-python get-pip.py
-
-```
-
-
-Delete the installation file:
-
-```bash
-rm get-pip.py
-
-```
-
-Check if `pip` is available:
-
-```bash
-pip list
-```
-
-Install packages:
-```bash
-pip install -r binAI/requirements.txt
-```
+The goal of the project is to detect similarities between binary functions that may have been compiled using different compilers (e.g., clang vs. gcc) or optimization levels, matching them based on their semantic meaning.
