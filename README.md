@@ -2,9 +2,34 @@
 
 Can a model recognize the same function after a different compiler has rewritten its instructions? JTransBERT explores that question with a BERT encoder for x64 assembly. It learns from instruction tokens and the destinations of jumps, then represents each function with a vector for similarity search.
 
-![A conditional jump from the sample function, its token representation, and the path from an assembly function to a retrieval score](docs/figures/jump-retrieval.svg)
+![Four-step animation following a real branch from its address to a training target, then showing how functions are encoded for retrieval](docs/figures/branch-walkthrough.gif)
 
-The branch above comes from the included [`pcap_set_datalink` disassembly](binAI/test_real_verification/single_func_target.txt). Its destination is meaningful inside this function, even though its hexadecimal address can change between builds. During pretraining, **masked language modeling (MLM)** predicts hidden tokens. **Jump target prediction (JTP)** asks the encoder to recover the destination of a masked jump.
+[View the static diagram](docs/figures/jump-retrieval.svg) · [Inspect the original function](binAI/test_real_verification/single_func_target.txt)
+
+## Follow one branch
+
+In `pcap_set_datalink`, the instruction at `0x43a876` is `jge 0x43a881`. When the condition holds, execution skips the intervening `jmp` and lands on a `mov`. A compiler can place that block at another address in another build. The useful clue is **which instruction the branch reaches**.
+
+1. **Resolve the target.** Preprocessing looks up the destination instruction and finds where its first token lands in the sequence. Call that position *i*. The branch operand becomes `[JUMP_i]`. An unresolved numeric destination falls back to `[CONST]`, without a jump-prediction label.
+2. **Connect the two positions.** The encoder uses the learned embedding for `[JUMP_i]` both as the jump token’s word embedding and as the positional embedding at its destination. This gives the two positions a shared signal. The other parts of their input representations still differ.
+3. **Turn it into a training question.** For selected jumps the dataset replaces `[JUMP_i]` with `[LOC]`. From the surrounding function, the jump target prediction head must recover *i*. Alongside this task, masked language modeling predicts hidden instruction tokens. One answer is a **position**. The other is a **vocabulary token**.
+
+## How does a function become a search query?
+
+At retrieval time, the encoder processes each function separately. Its final hidden state at `[CLS]` is the function vector. The evaluator normalizes these vectors, scores each candidate against the query by cosine similarity, and checks the ranking against build metadata.
+
+```mermaid
+flowchart TD
+    Q["Clang build · query function"] --> E["Encode query → CLS vector"]
+    C["Candidate functions from other builds"] --> V["Encode each candidate → one CLS vector each"]
+    E --> R["Sort candidates by cosine similarity"]
+    V --> R
+    R --> H{"Does the first candidate match?"}
+    H --> Y["Yes · contributes a top-1 hit"]
+    H --> N["No · first correct rank still counts toward MRR"]
+```
+
+For example, consider a Clang query whose corresponding GCC function ranks **third**. This illustrative query misses Recall@1, hits Recall@5 and contributes **1/3** to mean reciprocal rank. The percentages below are measured across queries.
 
 ## Does learning jump targets help retrieval?
 
