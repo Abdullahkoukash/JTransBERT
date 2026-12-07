@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="340" viewBox="0 0 820 340" role="img" aria-labelledby="title desc">
+<title id="title">How JTransBERT represents a branch</title>
+<desc id="desc">The jump instruction at 0x43a876 targets 0x43a881. The tokenizer resolves that address to a token position. BERT shares a learned embedding between the jump token and its destination position. Function vectors are compared by cosine similarity.</desc>
+<rect width="820" height="340" rx="14" fill="#13272e"/>
+<g font-family="system-ui,sans-serif">
+<text x="30" y="39" fill="#a5d9cc" font-size="14" letter-spacing="2">01   /   INSIDE A FUNCTION</text>
+<text x="30" y="81" font-size="30" font-weight="650" fill="#faf7ed">Where does the branch land?</text>
+<rect x="30" y="102" width="355" height="132" rx="8" fill="#203840"/>
+<g font-family="monospace" font-size="17">
+<text x="45" y="134" fill="#ffcc82">0x43a876   jge 0x43a881</text>
+<text x="45" y="171" fill="#c6d3d5">0x43a87c   jmp 0x43a9c1</text>
+<text x="45" y="208" fill="#89dfc6">0x43a881   mov rax, …</text>
+</g>
+<path d="M302 128h37v74h-42m7 -6 -7 6 7 6" fill="none" stroke="#89dfc6" stroke-width="2.5"/>
+<text x="410" y="127" fill="#89dfc6" font-size="15" font-weight="700">A destination becomes a token position</text>
+<text x="410" y="159" fill="#faf7ed" font-size="17">If the target starts at token i, the branch</text>
+<text x="410" y="184" fill="#faf7ed" font-size="17">gets [JUMP_i]. Its embedding is also used</text>
+<text x="410" y="209" fill="#faf7ed" font-size="17">at position i inside the encoder.</text>
+<path d="M30 256H790" stroke="#536970"/>
+<text x="30" y="283" fill="#a5d9cc" font-size="14" letter-spacing="2">02   /   ACROSS BUILDS</text>
+<text x="30" y="316" fill="#faf7ed" font-size="20">Function tokens  →  BERT encoder  →  [CLS] vector  →  cosine ranking</text>
+</g></svg>
